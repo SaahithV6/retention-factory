@@ -179,8 +179,9 @@ async function ship(run, variant, dir) {
 // Shares the app's node_modules.
 function buildDir(ref, name) {
   const wt = join(RUNS, `.wt-${basename(APP_DIR)}-${name}`);
-  if (!existsSync(wt)) sh('git', ['worktree', 'add', '-q', '--detach', wt, ref]);
-  else sh('git', ['checkout', '-q', '--force', '--detach', ref], wt);
+  const sha = sh('git', ['rev-parse', ref]); // resolve in the app repo: inside the worktree "HEAD" would mean its own old commit
+  if (!existsSync(wt)) sh('git', ['worktree', 'add', '-q', '--detach', wt, sha]);
+  else sh('git', ['checkout', '-q', '--force', '--detach', sha], wt);
   if (!existsSync(join(wt, 'node_modules'))) symlinkSync(join(APP_DIR, 'node_modules'), join(wt, 'node_modules'));
   return wt;
 }

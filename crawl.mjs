@@ -62,7 +62,14 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
   const browser = await chromium.launch({ executablePath: CHROME, headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const nodes = [], edges = [], byKey = new Map();
-  const visit = async (path) => { // replay a tap path from the start screen
+  // Get back to a screen: straight to its URL when it opens that way (Expo Router screens do), else replay its taps.
+  const here = () => { const u = new URL(page.url()); return `${u.pathname}${u.search}${u.hash}`; };
+  const visit = async (path, node) => {
+    if (node?.route && node.jump !== false) {
+      await page.goto(new URL(node.route, url).href); await settle(page);
+      if (here() === node.route) { node.jump = true; return; }
+      node.jump = false;
+    }
     await page.goto(url); await settle(page);
     for (const label of path) await tap(page, label);
   };
@@ -81,12 +88,12 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
     while (queue.length && nodes.length < maxScreens) {
       const from = queue.shift();
       if (from.depth >= maxDepth) continue;
-      try { await visit(from.path); } catch { continue; } // couldn't get back to this screen; skip its branch
+      try { await visit(from.path, from); } catch { continue; } // couldn't get back to this screen; skip its branch
       const labels = [...new Set(await targets(page))].slice(0, maxTaps);
       for (const label of labels) {
         if (nodes.length >= maxScreens) break;
         try {
-          await visit(from.path);
+          await visit(from.path, from);
           await tap(page, label);
         } catch { continue; } // target vanished or not tappable on replay
         const { node, fresh } = await record([...from.path, label], from.depth + 1);
@@ -95,14 +102,15 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
         if (fresh) queue.push(node);
       }
     }
-    // Which screens open straight from their URL? (Some only exist after earlier steps, e.g. home after onboarding.)
-    // The dashboard runs those live and falls back to the screenshot for the rest.
-    for (const n of nodes) {
-      const fresh = await browser.newPage({ viewport: { width: 390, height: 844 } });
-      await fresh.goto(new URL(n.route, url).href).catch(() => {}); await settle(fresh);
-      const u = new URL(fresh.url()); n.direct = `${u.pathname}${u.search}${u.hash}` === n.route;
-      await fresh.close();
-    }
+    // Which screens open from their URL in a fresh phone (no saved app state)? Those run live on the dashboard;
+    // the rest (e.g. home, which needs onboarding done) show their screenshot. Fresh contexts, checked in parallel.
+    await Promise.all(nodes.map(async (n) => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } }), p = await ctx.newPage();
+      await p.goto(new URL(n.route, url).href).catch(() => {}); await settle(p);
+      const u = new URL(p.url()); n.direct = `${u.pathname}${u.search}${u.hash}` === n.route;
+      await ctx.close();
+    }));
+    for (const n of nodes) delete n.jump;
   } finally { await browser.close(); }
   for (const n of nodes) n.deadEnd = !edges.some((e) => e.from === n.id);
   return { url, nodes, edges };

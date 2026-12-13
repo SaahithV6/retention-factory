@@ -36,7 +36,7 @@
   @keyframes fadein { from { opacity:0; } to { opacity:1; } }
 
   /* home: app on the left (darker panel) with the new-test box under it; tests on the right */
-  .home { display:grid; grid-template-columns: auto minmax(260px, 1fr) 340px; gap:24px; align-items:start; } /* preview | new test | tests */
+  .home { display:grid; grid-template-columns: auto minmax(0, 1fr); gap:24px; align-items:start; } /* fixed preview | tests (with the add box) */
   .app { background:var(--deep); border:1px solid var(--line); border-radius:20px; padding:24px; }
   .app .row1 { display:flex; gap:28px; align-items:flex-start; }
   .app .meta { padding-top:6px; min-width:0; }
@@ -44,9 +44,8 @@
   .app h2 { font-size:22px; margin:0 0 6px; }
   .caption { font-size:13px; color:var(--mut); margin-top:10px; min-height:40px; }
   .caption b { color:var(--acc); font-weight:600; }
-  .newtest { background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:16px; box-shadow:0 8px 30px rgba(0,0,0,.05); }
-  .newtest textarea { min-height:140px; max-height:none; }
-  .newtest .row { flex-direction:column; align-items:stretch; }
+  .newtest { padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+  .newtest textarea { min-height:72px; }
   .newtest .row { display:flex; gap:8px; align-items:flex-end; }
   .msg { font-size:12px; color:var(--mut); padding:6px 2px 0; min-height:18px; }
 
@@ -72,7 +71,7 @@
   .device img { object-fit:cover; object-position:top; }
   .device .on { opacity:1; }
   .device .msg2 { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--mut); font-size:13px; }
-  .app .device { --w: min(320px, 42vw, calc((100vh - 300px) * 0.4621)); }
+  .app .device { --w: 320px; }
 
   /* test page */
   .back { display:inline-block; margin-bottom:10px; font-size:14px; }
@@ -123,15 +122,17 @@
     <section class="app">
       <div class="device" id="homePhone"></div>
     </section>
-    <section class="newtest">
-      <div class="label">New test</div>
-      <div class="row">
-        <textarea id="text" rows="5" placeholder="Describe a change to the onboarding, e.g. “Add a progress bar to every screen”"></textarea>
-        <button id="send">Create test</button>
+    <aside class="tests">
+      <h2>Tests</h2>
+      <div class="newtest">
+        <div class="row">
+          <textarea id="text" rows="2" placeholder="Add a test: describe a change to the onboarding, e.g. “Add a progress bar to every screen”"></textarea>
+          <button id="send">Add test</button>
+        </div>
+        <div class="msg" id="msg"></div>
       </div>
-      <div class="msg" id="msg"></div>
-    </section>
-    <aside class="tests"><h2>Tests</h2><div id="list"></div></aside>
+      <div id="list"></div>
+    </aside>
   </div>
 </main>
 
@@ -249,12 +250,15 @@ function showStep() {
   document.querySelectorAll('svg.tree g').forEach((el) => (el.onclick = () => { playing = false; syncPlay(); step = Number(el.dataset.i); showStep(); }));
 }
 
+let pendingCard = null; // a test just added here, shown until the worker reports it
 function renderList() {
-  const ts = tests(), act = activeTest();
-  $('list').innerHTML = ts.length ? ts.map((r) => { const [cls, txt] = STATUS(r.status), on = r === act;
+  const ts = tests(), act = pendingCard ? null : activeTest();
+  if (pendingCard && ts.some((r) => !pendingCard.before.has(r.id))) pendingCard = null;
+  const pending = pendingCard ? `<div class="test active"><div class="t">${esc(pendingCard.text)}</div><div class="pills"><span class="pill active">Active</span><span class="pill work">Queued</span></div></div>` : '';
+  $('list').innerHTML = pending + (ts.length ? ts.map((r) => { const [cls, txt] = STATUS(r.status), on = r === act;
     return `<a class="test ${on ? 'active' : ''}" href="#/test/${esc(r.id)}"><div class="t">${esc(r.change)}</div>
       <div class="pills">${on ? '<span class="pill active">Active</span>' : ''}<span class="pill ${cls}">${esc(txt)}</span></div></a>`; }).join('')
-    : '<div class="mut small">No tests yet. Describe a change on the left.</div>';
+    : (pending ? '' : '<div class="mut small">No tests yet. Add one above.</div>'));
 }
 
 function renderTest() {
@@ -292,8 +296,8 @@ async function send(body, msgEl) {
   return res.ok;
 }
 $('send').onclick = async () => {
-  const before = new Set(tests().map((x) => x.id));
-  if (await send({ type: 'request', text: $('text').value.trim(), repo: base()?.repo || repoOverride }, $('msg'))) { $('text').value = ''; watching = before; }
+  const before = new Set(tests().map((x) => x.id)), text = $('text').value.trim();
+  if (await send({ type: 'request', text, repo: base()?.repo || repoOverride }, $('msg'))) { $('text').value = ''; watching = before; pendingCard = { text, before }; renderList(); }
 };
 $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('send').click(); } };
 $('revise').onclick = async () => { if (await send({ type: 'iterate', id: openId, text: $('fb').value.trim() }, $('msg2'))) $('fb').value = ''; };
