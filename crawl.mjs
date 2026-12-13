@@ -95,6 +95,14 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
         if (fresh) queue.push(node);
       }
     }
+    // Which screens open straight from their URL? (Some only exist after earlier steps, e.g. home after onboarding.)
+    // The dashboard runs those live and falls back to the screenshot for the rest.
+    for (const n of nodes) {
+      const fresh = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await fresh.goto(new URL(n.route, url).href).catch(() => {}); await settle(fresh);
+      const u = new URL(fresh.url()); n.direct = `${u.pathname}${u.search}${u.hash}` === n.route;
+      await fresh.close();
+    }
   } finally { await browser.close(); }
   for (const n of nodes) n.deadEnd = !edges.some((e) => e.from === n.id);
   return { url, nodes, edges };

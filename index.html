@@ -148,15 +148,24 @@ class Phone {
     this.el = el; el.innerHTML = '<div class="screen"><img alt=""><iframe></iframe><iframe></iframe><div class="msg"></div></div>';
     this.screen = el.querySelector('.screen'); [this.img] = el.getElementsByTagName('img');
     this.frames = [...el.getElementsByTagName('iframe')]; this.msgEl = el.querySelector('.msg'); this.front = 0; this.url = null; this.shot = null;
-    for (const f of this.frames) f.onload = () => { if (f.dataset.want !== this.url) return;
-      this.frames.forEach((x) => x.classList.toggle('on', x === f)); this.img.classList.remove('on'); this.front = this.frames.indexOf(f); };
+    for (const f of this.frames) f.onload = () => this.reveal(f);
     new ResizeObserver(() => this.fit()).observe(el);
+  }
+  // The app renders nothing until its fonts load, so give it a moment after load before fading in.
+  reveal(f) {
+    setTimeout(() => { if (f.dataset.want !== this.url) return;
+      this.frames.forEach((x) => x.classList.toggle('on', x === f)); this.img.classList.remove('on'); this.front = this.frames.indexOf(f); }, 900);
   }
   fit() { const k = this.screen.clientWidth / 390; for (const x of [...this.frames, this.img]) { x.style.transform = `scale(${k})`; x.style.height = `${this.screen.clientHeight / k}px`; } }
   message(text) { this.msgEl.textContent = text; this.url = null; this.frames.forEach((f) => f.classList.remove('on')); this.img.classList.remove('on'); }
   show(url, shot) {
     this.msgEl.textContent = '';
-    if (!url) { if (shot && shot !== this.shot) { this.shot = shot; this.img.onload = () => this.img.classList.add('on'); this.img.src = shot; } return; }
+    if (!url) { // screenshot-only screen
+      this.url = null;
+      const on = () => { this.img.classList.add('on'); this.frames.forEach((x) => x.classList.remove('on')); };
+      if (shot !== this.shot) { this.shot = shot; this.img.onload = on; this.img.src = shot; } else on();
+      return;
+    }
     if (url === this.url) return;
     this.url = url;
     const back = this.frames[1 - this.front]; back.dataset.want = url; back.src = url;
@@ -186,7 +195,7 @@ function tree(full, curId, key) {
 }
 const caption = (g, i) => { const n = g.nodes[i], into = g.edges.find((e) => e.to === n.id && !e.back);
   return `${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br>${i + 1} / ${g.nodes.length}`; };
-const routeUrl = (url, n) => url ? url.replace(/\/$/, '') + (n.route || '/') : null;
+const routeUrl = (url, n) => url && n.direct !== false ? url.replace(/\/$/, '') + (n.route || '/') : null; // else: screenshot
 
 // ---- state ----
 let runs = [], view = 'home', openId = null, step = 0, playing = true, watching = null;
@@ -292,7 +301,7 @@ $('back').onclick = () => go('home');
 $('play').onclick = () => { playing = !playing; syncPlay(); };
 $('prev').onclick = () => { playing = false; syncPlay(); step = Math.max(0, step - 1); showStep(); };
 $('next').onclick = () => { playing = false; syncPlay(); step++; showStep(); };
-setInterval(() => { if (playing) { step++; showStep(); } }, 2600);
+setInterval(() => { if (playing && load.started) { step++; showStep(); } }, 2600);
 
 async function load() {
   try {
@@ -305,7 +314,7 @@ async function load() {
   if (watching) { const mine = changes().find((r) => !watching.has(r.id)); if (mine && !WORKING[mine.status]) { watching = null; open(mine.id); } }
   renderList(); renderComposer();
   if (view === 'change') renderChange();
-  if (!load.started) { load.started = true; showStep(); }
+  if (!load.started) { load.started = true; step = 0; showStep(); }
 }
 setInterval(load, 2000);
 load();
