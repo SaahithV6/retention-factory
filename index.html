@@ -96,6 +96,9 @@
   table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; margin-top:8px; }
   th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); } th:first-child, td:first-child { text-align:left; }
   td.up { color:var(--good); } td.down { color:var(--bad); }
+  .fstep { display:grid; grid-template-columns:96px 1fr 110px; gap:10px; align-items:center; margin:4px 0; font-size:12px; } .fstep > span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .fbars { display:grid; gap:2px; } .fbars i, .key i { display:block; height:5px; border-radius:3px; } .fbars i.b, .key i.b { background:#d4d4d8; } .fbars i.a, .key i.a { background:var(--acc); }
+  .key { float:right; text-transform:none; letter-spacing:0; display:inline-flex; gap:6px; align-items:center; } .key i { width:12px; display:inline-block; }
 
   @media (max-width: 900px) {
     .home { grid-template-columns: 1fr; } .app { justify-self:center; } .app .device { --w: min(320px, 80vw); }
@@ -286,10 +289,36 @@ function renderTest() {
 function stats(r) {
   const m = r.result?.metrics, v = r.result?.verdict;
   if (!m?.control || !m?.test) return '';
-  const pct = (x) => x == null ? '—' : (x * 100).toFixed(1) + '%';
-  const rows = [['Onboarding completion', 'onboardingCompletion'], ['D1 retention', 'd1Retention'], ['W1 retention', 'w1Retention']].map(([l, k]) => {
-    const d = m.test[k] - m.control[k]; return `<tr><td>${l}</td><td>${pct(m.control[k])}</td><td>${pct(m.test[k])}</td><td class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' : ''}${(d * 100).toFixed(1)} pt</td></tr>`; }).join('');
-  return `<div class="panel"><b>Usage after publish</b> <span class="pill">${esc(v.decision)}</span><table><tr><th>Signal</th><th>Before</th><th>After</th><th>Δ</th></tr>${rows}</table></div>`;
+  const c = m.control, t = m.test, pct = (x) => x == null ? '—' : (x * 100).toFixed(1) + '%';
+  // [label, key, format, delta format, lower is better]
+  const row = ([l, k, f, df, low]) => {
+    const d = t[k] - c[k], good = low ? d < 0 : d > 0;
+    return `<tr><td>${l}</td><td>${f(c[k])}</td><td>${f(t[k])}</td><td class="${!d || Number.isNaN(d) ? '' : good ? 'up' : 'down'}">${Number.isNaN(d) ? '—' : (d > 0 ? '+' : '') + df(d)}</td></tr>`;
+  };
+  const pt = (d) => (d * 100).toFixed(1) + ' pt';
+  const rows = [
+    ['W1 retention', 'w1Retention', pct, pt],
+    ['D1 retention', 'd1Retention', pct, pt],
+    ['Onboarding completion', 'onboardingCompletion', pct, pt],
+    ['Time to finish onboarding', 'medianOnboardingSec', (x) => x == null ? '—' : Math.round(x) + 's', (d) => Math.round(d) + 's', true],
+    ['Sessions per user, first week', 'sessionsPerUser7d', (x) => x.toFixed(1), (d) => d.toFixed(1)],
+  ].map(row).join('');
+  // one plain sentence instead of a stats dump
+  const p = v.primary, name = p?.metric === 'w1Retention' ? 'W1 retention' : 'D1 retention';
+  const held = v.guardrails && Object.values(v.guardrails).every(Boolean);
+  const line = !p?.pValue && p?.pValue !== 0 ? 'Not enough users yet to call it.'
+    : `${name} ${p.lift > 0 ? 'up' : 'down'} ${Math.abs(p.lift * 100).toFixed(0)}% (${p.pValue < 0.001 ? 'p < 0.001' : 'p = ' + p.pValue.toFixed(3)})${v.guardrails ? held ? ', guardrails held.' : ', but a guardrail slipped.' : '.'}`;
+  const tone = /^test better/.test(v.decision) ? 'ok' : /control better|guardrail/.test(v.decision) ? 'no' : '';
+  // funnel: share of users still there at each step, before vs after
+  const steps = ['Welcome', 'Account', 'Interests', 'Notifications'];
+  const bar = (x, cls) => `<i class="${cls}" style="width:${((x ?? 0) * 100).toFixed(1)}%"></i>`;
+  const funnel = (c.funnel ?? []).map((x, i) => `<div class="fstep"><span>${steps[i] ?? 'Step ' + (i + 1)}</span><div class="fbars">${bar(x, 'b')}${bar(t.funnel?.[i], 'a')}</div><span class="mut">${pct(x)} → ${pct(t.funnel?.[i])}</span></div>`).join('');
+  const sim = r.log?.findLast?.((e) => e.step === 'simulate');
+  return `<div class="panel"><b>Usage after publish</b> <span class="pill ${tone}">${esc(v.decision)}</span>
+    <div class="mut" style="margin-top:4px">${line}</div>
+    <table><tr><th>Signal</th><th>Before</th><th>After</th><th>Δ</th></tr>${rows}</table>
+    ${funnel ? `<div class="funnel"><div class="label" style="margin:12px 0 4px">Where users drop off <span class="key"><i class="b"></i>before <i class="a"></i>after</span></div>${funnel}</div>` : ''}
+    ${sim ? `<div class="mut small" style="margin-top:8px">${sim.usersPerArm.toLocaleString()} simulated users per version${sim.to === 'posthog' ? ', sent to PostHog' : ''}</div>` : ''}</div>`;
 }
 
 async function send(body, msgEl) {
