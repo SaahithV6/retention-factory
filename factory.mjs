@@ -8,7 +8,7 @@ import { Sentry } from './instrument.mjs'; // first, so it wraps everything belo
 import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, lstatSync, unlinkSync } from 'node:fs';
 import { join, resolve, basename, extname } from 'node:path';
 
 for (const f of ['.env', '.env.local']) try { process.loadEnvFile(new URL(f, import.meta.url)); } catch {}
@@ -198,13 +198,16 @@ async function ship(run, variant, dir) {
 }
 
 // A detached checkout next to the app for building, so builds never touch the tree Droid and the reviewer use.
-// Shares the app's node_modules.
 function buildDir(ref, name) {
   const wt = join(RUNS, `.wt-${basename(APP_DIR)}-${name}`);
   const sha = sh('git', ['rev-parse', ref]); // resolve in the app repo: inside the worktree "HEAD" would mean its own old commit
   if (!existsSync(wt)) sh('git', ['worktree', 'add', '-q', '--detach', wt, sha]);
   else sh('git', ['checkout', '-q', '--force', '--detach', sha], wt);
-  if (!existsSync(join(wt, 'node_modules'))) symlinkSync(join(APP_DIR, 'node_modules'), join(wt, 'node_modules'));
+  // A real node_modules, hard-linked (fast, no extra disk). A symlink makes Expo Router resolve the app's screens
+  // through it into the main checkout, so every build would compile whatever branch that checkout is on.
+  const nm = join(wt, 'node_modules');
+  if (existsSync(nm) && lstatSync(nm).isSymbolicLink()) unlinkSync(nm);
+  if (!existsSync(nm)) sh('cp', ['-al', join(APP_DIR, 'node_modules'), nm], wt);
   return wt;
 }
 const controlDir = () => { sh('git', ['fetch', '-q', 'origin', 'main']); return buildDir('origin/main', 'control'); };
