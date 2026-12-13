@@ -26,11 +26,12 @@ const save = (run) => {
   const ids = readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5)).sort();
   writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // static fallback for the dashboard
   if (env.BLOB_READ_WRITE_TOKEN) uploads.add(import('@vercel/blob').then(({ put }) => // live dashboard reads Blob
-    put(`runs/${run.id}/${Date.now()}.json`, JSON.stringify(run), { access: 'public', addRandomSuffix: false, contentType: 'application/json' }))
+    put(`runs/${run.id}/${Date.now()}${String(seq++ % 1e4).padStart(4, '0')}.json`, JSON.stringify(run), { access: 'public', addRandomSuffix: false, contentType: 'application/json' }))
     .catch((e) => console.error('blob sync failed:', e.message)));
   return run;
 };
 const uploads = new Set();
+let seq = 0; // keeps same-millisecond snapshots distinct and sortable
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);

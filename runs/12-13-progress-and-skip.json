@@ -5,7 +5,7 @@
   "name": "progress-and-skip",
   "change": "Add a step counter to each onboarding screen and let people skip interests and notifications",
   "demo": true,
-  "status": "in review",
+  "status": "published",
   "deployments": {
     "control": "https://retention-factory.vercel.app/test/onboarding.html",
     "test": "https://retention-factory.vercel.app/test/onboarding-b.html"
@@ -23,6 +23,25 @@
         "control": 6,
         "test": 6
       }
+    },
+    {
+      "at": "2026-12-13T20:36:25.122Z",
+      "step": "publish",
+      "control": "https://retention-factory.vercel.app/test/onboarding.html",
+      "test": "https://retention-factory.vercel.app/test/onboarding-b.html"
+    },
+    {
+      "at": "2026-12-13T20:36:25.188Z",
+      "step": "simulate",
+      "usersPerArm": 2000,
+      "events": 31365,
+      "to": "local"
+    },
+    {
+      "at": "2026-12-13T20:36:25.252Z",
+      "step": "evaluate",
+      "rows": 31365,
+      "decision": "test better"
     }
   ],
   "flows": {
@@ -277,6 +296,84 @@
           "back": true
         }
       ]
+    }
+  },
+  "result": {
+    "metrics": {
+      "control": {
+        "users": 2000,
+        "onboardingCompletion": 0.401,
+        "d1Retention": 0.2385904101675332,
+        "w1Retention": 0.6408450704225352,
+        "medianOnboardingSec": 59.6671982421875,
+        "sessionsPerUser7d": 1.794,
+        "errorSessionRate": 0.03009259259259259,
+        "funnel": [
+          1,
+          0.862,
+          0.6115,
+          0.478
+        ],
+        "_counts": {
+          "completed": 802,
+          "d1": [
+            413,
+            1731
+          ],
+          "w1": [
+            546,
+            852
+          ]
+        }
+      },
+      "test": {
+        "users": 2000,
+        "onboardingCompletion": 0.5445,
+        "d1Retention": 0.29970674486803517,
+        "w1Retention": 0.706875753920386,
+        "medianOnboardingSec": 60.00059155273438,
+        "sessionsPerUser7d": 1.9845,
+        "errorSessionRate": 0.034018264840182645,
+        "funnel": [
+          1,
+          0.9055,
+          0.7215,
+          0.6235
+        ],
+        "_counts": {
+          "completed": 1089,
+          "d1": [
+            511,
+            1705
+          ],
+          "w1": [
+            586,
+            829
+          ]
+        }
+      }
+    },
+    "verdict": {
+      "decision": "test better",
+      "primary": {
+        "metric": "w1Retention",
+        "p1": 0.6408450704225352,
+        "p2": 0.706875753920386,
+        "lift": 0.10303689073291003,
+        "z": 2.8861395521297903,
+        "pValue": 0.0039001244320799877
+      },
+      "onboarding": {
+        "p1": 0.401,
+        "p2": 0.5445,
+        "lift": 0.35785536159600984,
+        "z": 9.089245589055754,
+        "pValue": 0
+      },
+      "guardrails": {
+        "errorSessionRate": true,
+        "onboardingCompletion": true
+      }
     }
   }
 }
