@@ -440,7 +440,7 @@ If the app sends analytics events for this workflow, keep them firing for every 
     // Lint/typecheck runs can install tools and rewrite the lockfile; drop that unless package.json really changed.
     if (!sh('git', ['status', '--porcelain', 'package.json'])) sh('git', ['checkout', '--', 'package-lock.json']);
     sh('git', ['add', '-A']);
-    sh('git', ['commit', '-q', '-m', `${run.name}: ${note || run.change}`]);
+    sh('git', ['commit', '-q', '--allow-empty', '-m', `${run.name}: ${note || run.change}`]); // a no-op round still rebuilds
     log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
     run.status = 'walking flows'; run.validation = null; save(run);
     // The review runs alongside and doesn't hold up "Ready"; its checks land on the run when it finishes.
