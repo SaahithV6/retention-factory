@@ -1,0 +1,126 @@
+{
+  "id": "12-13-progress-checklist",
+  "workflow": "onboarding",
+  "branch": "exp/12-13-progress-checklist",
+  "name": "progress-checklist",
+  "change": "Replace the single welcome screen with a 3-step progress checklist that shows how close the user is to their first completed workflow",
+  "status": "requested",
+  "sim": {
+    "control": {
+      "complete": 0.55,
+      "ret1": 0.3,
+      "ret7": 0.12,
+      "error": 0.03
+    },
+    "test": {
+      "complete": 0.65,
+      "ret1": 0.36,
+      "ret7": 0.16,
+      "error": 0.03
+    }
+  },
+  "log": [
+    {
+      "at": "2026-12-13T20:01:38.552Z",
+      "step": "request",
+      "change": "Replace the single welcome screen with a 3-step progress checklist that shows how close the user is to their first completed workflow"
+    },
+    {
+      "at": "2026-12-13T20:01:38.619Z",
+      "step": "simulate",
+      "usersPerArm": 400,
+      "events": 7354,
+      "to": "local",
+      "model": {
+        "control": {
+          "complete": 0.55,
+          "ret1": 0.3,
+          "ret7": 0.12,
+          "error": 0.03
+        },
+        "test": {
+          "complete": 0.65,
+          "ret1": 0.36,
+          "ret7": 0.16,
+          "error": 0.03
+        }
+      }
+    },
+    {
+      "at": "2026-12-13T20:01:38.693Z",
+      "step": "evaluate",
+      "rows": 7354,
+      "decision": "test better"
+    }
+  ],
+  "result": {
+    "metrics": {
+      "control": {
+        "users": 400,
+        "activation": 0.57,
+        "d1Retention": 0.2920353982300885,
+        "w1Retention": 0.7722222222222223,
+        "completionRate": 0.5564803804994055,
+        "medianTimeToValueSec": 112.4387802734375,
+        "sessionsPerUser7d": 1.955,
+        "medianSessionSec": 62.6993671875,
+        "errorSessionRate": 0.036860879904875146,
+        "_counts": {
+          "activated": 228,
+          "d1": [
+            99,
+            339
+          ],
+          "w1": [
+            139,
+            180
+          ]
+        }
+      },
+      "test": {
+        "users": 400,
+        "activation": 0.66,
+        "d1Retention": 0.3495702005730659,
+        "w1Retention": 0.901840490797546,
+        "completionRate": 0.6537678207739308,
+        "medianTimeToValueSec": 112.68662255859375,
+        "sessionsPerUser7d": 2.19,
+        "medianSessionSec": 70.25239184570313,
+        "errorSessionRate": 0.031568228105906315,
+        "_counts": {
+          "activated": 264,
+          "d1": [
+            122,
+            349
+          ],
+          "w1": [
+            147,
+            163
+          ]
+        }
+      }
+    },
+    "verdict": {
+      "decision": "test better",
+      "primary": {
+        "metric": "w1Retention",
+        "p1": 0.7722222222222223,
+        "p2": 0.901840490797546,
+        "lift": 0.1678509952773977,
+        "z": 3.2204969061661135,
+        "pValue": 0.001279811975334555
+      },
+      "activation": {
+        "p1": 0.57,
+        "p2": 0.66,
+        "lift": 0.15789473684210542,
+        "z": 2.6157099512858135,
+        "pValue": 0.008904289342480887
+      },
+      "guardrails": {
+        "errorSessionRate": true,
+        "completionRate": true
+      }
+    }
+  }
+}

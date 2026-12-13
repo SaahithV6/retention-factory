@@ -20,7 +20,12 @@ const sh = (cmd, args, cwd = APP_DIR) =>
   execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 const need = (v, name) => { if (!v) throw new Error(`set ${name}`); return v; };
 const load = (id) => JSON.parse(readFileSync(join(RUNS, `${need(id, 'run id')}.json`), 'utf8'));
-const save = (run) => { writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n'); return run; };
+const save = (run) => {
+  writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n');
+  const ids = readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5)).sort();
+  writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // dashboard reads this
+  return run;
+};
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
@@ -44,6 +49,14 @@ function findClose(t, start) {
     if (c === '"') inStr = true; else if (c === '{') depth++; else if (c === '}' && --depth === 0) return i + 1;
   }
   return -1;
+}
+
+// Expo web export is what Vercel serves; add the config if the app doesn't have it.
+function expoOnVercel(dir = APP_DIR) {
+  const f = join(dir, 'vercel.json');
+  if (existsSync(f)) return;
+  writeFileSync(f, JSON.stringify({ buildCommand: 'npx expo export -p web', outputDirectory: 'dist', framework: null,
+    rewrites: [{ source: '/(.*)', destination: '/' }] }, null, 2) + '\n');
 }
 
 // Vercel deploy of the app dir with the variant baked into the Expo web build.
@@ -215,16 +228,15 @@ async function phRows(id) {
 
 // ---------- commands ----------
 const cmds = {
-  // Droid reads the app and proposes one engagement idea for a workflow.
-  async propose(workflow) {
-    need(workflow, 'workflow, e.g. "onboarding"');
-    const p = lastJson(droid(`Read the code for the "${workflow}" workflow of this app. Propose ONE interface change likely to
-improve engagement and retention. Do not edit files.
-Reply with only JSON: {"name": "kebab-case-name", "hypothesis": "...", "change": "exact UI/behavior change", "files": ["..."]}`));
-    const id = `${new Date().toISOString().slice(5, 10)}-${slug(p.name)}`;
-    const run = save({ id, workflow, branch: `exp/${id}`, ...p, status: 'proposed', sim: SIM_DEFAULT, log: [] });
-    log(run, 'propose', { hypothesis: p.hypothesis });
-    console.log(`${id}\n${p.hypothesis}\n→ ${p.change}`);
+  // Developer describes the change in plain text; Droid builds it and we return a preview.
+  async request(workflow, ...words) {
+    const change = words.join(' ');
+    need(workflow && change, 'request <workflow> "<what you want, in plain text>"');
+    const name = slug(change.split(/\s+/).slice(0, 5).join(' '));
+    const id = `${new Date().toISOString().slice(5, 10)}-${name}`;
+    const run = save({ id, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [] });
+    log(run, 'request', { change });
+    await cmds.iterate(id);
   },
 
   // Droid builds (or revises, given feedback) the variant on its branch; prints a preview URL to review.
@@ -232,9 +244,11 @@ Reply with only JSON: {"name": "kebab-case-name", "hypothesis": "...", "change":
     const run = load(id), note = feedback.join(' ');
     const exists = sh('git', ['branch', '--list', run.branch]);
     sh('git', ['checkout', ...(exists ? [] : ['-b']), run.branch]);
+    expoOnVercel();
     droid(note
-      ? `Revise the "${run.name}" change on this branch based on developer feedback: ${note}`
-      : `Implement this interface change for the "${run.workflow}" workflow: ${run.change}
+      ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
+      : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
+Implement it.
 Keep the diff minimal and keep existing PostHog events (workflow_started/completed/abandoned) firing. Run lint/typecheck if available.`, 'medium');
     sh('git', ['add', '-A']);
     sh('git', ['commit', '-m', `${run.name}: ${note || run.hypothesis}`]);
@@ -249,8 +263,10 @@ Keep the diff minimal and keep existing PostHog events (workflow_started/complet
   async approve(id) {
     const run = load(id), wt = join(RUNS, `.wt-${id}`);
     const appRel = sh('git', ['rev-parse', '--show-prefix']); // APP_DIR relative to repo root
-    if (!existsSync(wt)) sh('git', ['worktree', 'add', wt, 'origin/main']);
+    sh('git', ['fetch', 'origin', 'main']);
+    if (!existsSync(wt)) sh('git', ['worktree', 'add', '--detach', wt, 'origin/main']);
     else sh('git', ['checkout', '--detach', 'origin/main'], wt);
+    expoOnVercel(join(wt, appRel));
     run.deployments = { control: deploy(join(wt, appRel), run, 'control'), test: deploy(APP_DIR, run, 'test') };
     run.status = 'live';
     log(run, 'approve', run.deployments);
