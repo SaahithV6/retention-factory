@@ -62,7 +62,6 @@
     <div id="ctx" class="small mut" style="margin-bottom:8px"></div>
     <textarea id="text"></textarea>
     <div class="row">
-      <input id="pass" type="password" placeholder="Passcode" autocomplete="current-password">
       <button id="send"></button>
       <button id="publish" class="acc" hidden>Publish</button>
     </div>
@@ -79,11 +78,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const STAGES = [['request', 'Request'], ['build', 'Droid builds'], ['validate', 'Validate'], ['iterate', 'Walk flows'], ['publish', 'Publish'], ['evaluate', 'Usage stats']];
 const NOW = { building: 'build', validating: 'validate', deploying: 'iterate', 'walking flows': 'iterate', requested: 'build' };
 let runs = [], current = null, step = 0, playing = true;
-try { $('pass').value = localStorage.getItem('rf-pass') || ''; } catch {}
 
 async function send(body) {
-  try { localStorage.setItem('rf-pass', $('pass').value); } catch {}
-  const res = await fetch('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, passcode: $('pass').value }) });
+  const res = await fetch('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await res.json().catch(() => ({}));
   $('msg').textContent = res.ok ? 'Queued. Droid picks it up in a few seconds.' : (j.error || 'failed');
   if (res.ok) load();

@@ -3,8 +3,7 @@
 import { put } from '@vercel/blob';
 
 export async function POST(req) {
-  const { type = 'request', id = '', workflow = 'onboarding', text = '', passcode = '' } = await req.json().catch(() => ({}));
-  if (!process.env.REQUEST_PASSCODE || passcode !== process.env.REQUEST_PASSCODE) return Response.json({ error: 'wrong passcode' }, { status: 401 });
+  const { type = 'request', id = '', workflow = 'onboarding', text = '' } = await req.json().catch(() => ({}));
   if (!['request', 'iterate', 'approve'].includes(type)) return Response.json({ error: 'bad type' }, { status: 400 });
   const change = String(text).trim().slice(0, 1000);
   if (type !== 'approve' && change.length < 5) return Response.json({ error: 'describe the change' }, { status: 400 });
