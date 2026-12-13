@@ -4,7 +4,7 @@
 // as separate deployments tagged with app_variant. PostHog collects engagement
 // from both; `evaluate` scores them on the metrics in METRICS.md.
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
-import { execFileSync, execFile } from 'node:child_process';
+import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, symlinkSync } from 'node:fs';
@@ -142,7 +142,30 @@ function host(variant, site) {
   return url;
 }
 
+// Sandbox: the active test runs on an Expo dev server over its checkout, so each Droid round hot-reloads in the
+// phone and the walk skips the export. One server; it follows the shared test checkout from branch to branch.
+let dev = null;
+async function devServer(dir, run) {
+  if (!dev || dev.dir !== dir) {
+    dev?.proc.kill();
+    const proc = spawn('npx', ['expo', 'start', '--web', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore',
+      env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
+    dev = { dir, proc };
+  }
+  for (let i = 0; i < 90; i++) { // first bundle takes a few seconds
+    try { if ((await fetch(`http://127.0.0.1:${PORTS.test}/`, { signal: AbortSignal.timeout(5000) })).ok) return; } catch {}
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+  throw new Error('Expo dev server did not start');
+}
+
 async function ship(run, variant, dir) {
+  if (variant === 'test' && env.SANDBOX_URL_TEST) {
+    await devServer(dir, run);
+    run.flows = { ...run.flows, test: await walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`) };
+    run.deployments = { ...run.deployments, test: env.SANDBOX_URL_TEST };
+    return save(run);
+  }
   const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
   const sandboxUrl = host(variant, site);
   const deployed = sandboxUrl ? Promise.resolve(sandboxUrl) : deployStatic(out); // laptop: prebuilt upload (~15s)
@@ -481,11 +504,12 @@ If the app sends analytics events for this workflow, keep them firing for every 
     }).listen(Number(env.WORKER_PORT || 3002), '0.0.0.0');
     // Serve what was live before a restart: the base app and the test with the latest activity (only one test is live).
     const all = readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => load(f.slice(0, -5)));
-    const live = all.filter((r) => !r.base && r.builds?.test).sort((a, b) => (b.log.at(-1)?.at ?? '').localeCompare(a.log.at(-1)?.at ?? ''))[0];
+    const live = all.filter((r) => !r.base && r.flows?.test).sort((a, b) => (b.log.at(-1)?.at ?? '').localeCompare(a.log.at(-1)?.at ?? ''))[0];
     const site = (out) => join(out, '.vercel', 'output', 'static');
     const b0 = all.find((r) => r.base);
     if (b0?.builds?.control && existsSync(site(b0.builds.control))) host('control', site(b0.builds.control));
-    if (live && existsSync(site(live.builds.test))) host('test', site(live.builds.test));
+    if (live && env.SANDBOX_URL_TEST) { useRepo(live.repo); const wt = join(RUNS, `.wt-${basename(APP_DIR)}-test`); if (existsSync(wt)) devServer(wt, live).catch((e) => console.error(e.message)); }
+    else if (live?.builds?.test && existsSync(site(live.builds.test))) host('test', site(live.builds.test));
     console.log('worker listening; waiting for requests…');
     for (;;) {
       const r = queue.shift();
