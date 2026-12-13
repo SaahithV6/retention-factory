@@ -46,8 +46,8 @@ async function fillInputs(page) {
 }
 
 async function settle(page) {
-  await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
-  await page.waitForTimeout(600); // RN-web screen transitions
+  await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+  await page.waitForTimeout(350); // RN-web screen transitions
 }
 
 async function tap(page, label) {

@@ -36,7 +36,7 @@ const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const shA = async (cmd, args, cwd = APP_DIR, opts = {}) => (await promisify(execFile)(cmd, args, { cwd, maxBuffer: 64e6, ...opts })).stdout.trim();
 const droidA = (prompt, auto, cwd = APP_DIR) => shA('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
-const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
+const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, '-r', env.DROID_REASONING || 'low', ...(auto ? ['--auto', auto] : []), prompt], cwd);
 
 // Last top-level {...} block in Droid's text output.
 function lastJson(text) {
@@ -379,28 +379,33 @@ const cmds = {
     const exists = sh('git', ['branch', '--list', run.branch]);
     sh('git', ['checkout', '-q', ...(exists ? [run.branch] : ['-b', run.branch, 'origin/main'])]);
     run.status = 'building'; log(run, 'build', { feedback: note || null });
-    const summary = droid(note
+    const files = sh('git', ['ls-files', '--', `*${run.workflow}*`]).split('\n').filter(Boolean).slice(0, 20).join(', ');
+    const summary = droid(`${note
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
-      : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
-Implement it.
-Keep the diff minimal. Do not install, add or upgrade packages unless the request needs them. If the app sends PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed), keep them firing for every step. Run lint/typecheck if available.`, 'medium');
+      : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}\nImplement it.`}
+Start from these files: ${files || 'the app router screens'} (and components they import).
+Keep the diff minimal. Do not run lint, typecheck, tests, builds or installs; the factory builds and checks the app itself.
+If the app sends analytics events for this workflow, keep them firing for every step.`, 'medium');
     // Lint/typecheck runs can install tools and rewrite the lockfile; drop that unless package.json really changed.
     if (!sh('git', ['status', '--porcelain', 'package.json'])) sh('git', ['checkout', '--', 'package-lock.json']);
     sh('git', ['add', '-A']);
     sh('git', ['commit', '-q', '-m', `${run.name}: ${note || run.change}`]);
     log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
-    run.status = 'walking flows'; save(run);
-    const [v, built] = await Promise.all([
-      validate(run),
-      Promise.all([ship(run, 'test', buildDir('HEAD', 'test')), run.flows?.control ? null : ship(run, 'control', controlDir())]).then(() => true, (e) => e),
-      shA('git', ['push', '-q', '-u', 'origin', run.branch]),
-    ]);
-    if (built !== true) throw built;
-    v.checks.unshift({ name: 'Expo web build', pass: true });
-    run.status = v.pass ? 'in review' : 'needs revision'; run.validation = v;
-    log(run, 'iterate', { feedback: note || null, validation: v.pass,
-      screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
+    run.status = 'walking flows'; run.validation = null; save(run);
+    // The review runs alongside and doesn't hold up "Ready"; its checks land on the run when it finishes.
+    const review = validate(run);
+    await Promise.all([ship(run, 'test', buildDir('HEAD', 'test')), run.flows?.control ? null : ship(run, 'control', controlDir()),
+      shA('git', ['push', '-q', '-u', 'origin', run.branch])]);
+    run.status = 'in review'; run.validation = { pending: true, checks: [{ name: 'Expo web build', pass: true }] };
+    log(run, 'iterate', { feedback: note || null, screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
     console.log(`ready for review: ${run.flows.test.nodes.length} screens`);
+    review.then((v) => {
+      const latest = load(id); // another round may have started meanwhile
+      if (latest.log.at(-1)?.at !== run.log.at(-1)?.at) return;
+      v.checks.unshift({ name: 'Expo web build', pass: true });
+      latest.validation = v; if (!v.pass) latest.status = 'needs revision';
+      log(latest, 'validate', { pass: v.pass });
+    }, (e) => console.error('review failed:', e.message));
   },
 
   // Designer is satisfied: publish both versions and start measuring. Usage stats exist only from here on.
@@ -473,6 +478,13 @@ Keep the diff minimal. Do not install, add or upgrade packages unless the reques
       }
       json(res, 404, { error: 'not found' });
     }).listen(Number(env.WORKER_PORT || 3002), '0.0.0.0');
+    // Serve what was live before a restart: the base app and the test with the latest activity (only one test is live).
+    const all = readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => load(f.slice(0, -5)));
+    const live = all.filter((r) => !r.base && r.builds?.test).sort((a, b) => (b.log.at(-1)?.at ?? '').localeCompare(a.log.at(-1)?.at ?? ''))[0];
+    const site = (out) => join(out, '.vercel', 'output', 'static');
+    const b0 = all.find((r) => r.base);
+    if (b0?.builds?.control && existsSync(site(b0.builds.control))) host('control', site(b0.builds.control));
+    if (live && existsSync(site(live.builds.test))) host('test', site(live.builds.test));
     console.log('worker listening; waiting for requests…');
     for (;;) {
       const r = queue.shift();
