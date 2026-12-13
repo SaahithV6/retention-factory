@@ -143,15 +143,16 @@ function host(variant, site) {
   return url;
 }
 
-// Sandbox: the active test runs on an Expo dev server over its checkout, so each Droid round hot-reloads in the
-// phone and the walk skips the export. One server; it follows the shared test checkout from branch to branch.
+// Sandbox: the active test runs on an Expo dev server over its checkout, so the walk skips the export.
+// Started non-interactively it doesn't pick up file changes, so it restarts whenever the checkout moves to a new commit.
 let dev = null;
 async function devServer(dir, run) {
-  if (!dev || dev.dir !== dir) {
-    dev?.proc.kill();
+  const sha = sh('git', ['rev-parse', 'HEAD'], dir);
+  if (!dev || dev.dir !== dir || dev.sha !== sha) {
+    if (dev) { dev.proc.kill(); await new Promise((ok) => dev.proc.once('exit', ok).once('error', ok)); }
     const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
       env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
-    dev = { dir, proc };
+    dev = { dir, proc, sha };
   }
   for (let i = 0; i < 90; i++) { // first bundle takes a few seconds
     try { if ((await fetch(`http://127.0.0.1:${PORTS.test}/`, { signal: AbortSignal.timeout(5000) })).ok) return; } catch {}
