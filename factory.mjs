@@ -155,7 +155,13 @@ async function devServer(dir, run) {
     dev = { dir, proc, sha };
   }
   for (let i = 0; i < 90; i++) { // first bundle takes a few seconds
-    try { if ((await fetch(`http://127.0.0.1:${PORTS.test}/`, { signal: AbortSignal.timeout(5000) })).ok) return; } catch {}
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORTS.test}/`, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) { // also build the client bundle now, so the phone's first load isn't the one waiting for it
+        for (const src of (await res.text()).match(/src="(\/[^"]+\.js)"/g) ?? []) await fetch(`http://127.0.0.1:${PORTS.test}${src.slice(5, -1)}`).catch(() => {});
+        return;
+      }
+    } catch {}
     await new Promise((ok) => setTimeout(ok, 1000));
   }
   throw new Error('Expo dev server did not start');
