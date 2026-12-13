@@ -32,8 +32,8 @@ Needs `droid` (Factory CLI, BYOK through Vercel AI Gateway), `vercel` (logged in
 
 ## Contract with the app
 
-The app is Expo (React Native) in `app/`, web build on Vercel (Root Directory `app`, build `npx expo export -p web`, output `dist`). It must:
+The app is Expo (React Native) in its own repo ([AyubM/expo-demo-app](https://github.com/AyubM/expo-demo-app)), web build on Vercel (build `npx expo export -p web`, output `dist`). It must:
 
 - Use `posthog-react-native` (`PostHogProvider`) with `person_profiles: 'always'` so anonymous users are counted.
 - Send the events and super-properties listed in [METRICS.md](METRICS.md).
-- Keep each workflow in its own folder (e.g. `app/app/onboarding/`), so `propose onboarding` has something to read.
+- Keep each workflow in its own folder (e.g. `app/onboarding/`), so `propose onboarding` has something to read.
