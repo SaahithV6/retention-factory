@@ -29,13 +29,9 @@ const save = (run) => {
   writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n');
   const ids = readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5)).sort();
   writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // static fallback for the dashboard
-  if (env.BLOB_READ_WRITE_TOKEN) uploads.add(import('@vercel/blob').then(({ put }) => // live dashboard reads Blob
-    put(`runs/${run.id}/${Date.now()}${String(seq++ % 1e4).padStart(4, '0')}.json`, JSON.stringify(run), { access: 'public', addRandomSuffix: false, contentType: 'application/json' }))
-    .catch((e) => console.error('blob sync failed:', e.message)));
-  return run;
+  return run; // the worker's /runs endpoint serves these files to the dashboard
 };
 const uploads = new Set();
-let seq = 0; // keeps same-millisecond snapshots distinct and sortable
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const shA = async (cmd, args, cwd = APP_DIR, opts = {}) => (await promisify(execFile)(cmd, args, { cwd, maxBuffer: 64e6, ...opts })).stdout.trim();
@@ -126,15 +122,12 @@ async function unprotect() {
   await new Promise((ok) => child.on('close', ok));
 }
 
-// Walk one version and upload its screenshots to Blob.
+// Walk one version; screenshots stay on the worker and are served from its /shots route.
 async function walk(run, variant, url) {
   const { crawl } = await import('./crawl.mjs');
-  const { put } = await import('@vercel/blob');
-  const dir = join(RUNS, `.flows-${run.id}`, variant);
-  rmSync(dir, { recursive: true, force: true });
-  const g = await crawl(url, dir), stamp = Date.now();
-  await Promise.all(g.nodes.map(async (n) => (n.shot = (await put(`flows/${run.id}/${variant}/${stamp}-${n.shot}`, readFileSync(join(dir, n.shot)),
-    { access: 'public', addRandomSuffix: false, contentType: 'image/png' })).url)));
+  const rel = `${run.id}/${variant}/${Date.now()}`, dir = join(RUNS, '.shots', rel);
+  const g = await crawl(url, dir);
+  for (const n of g.nodes) n.shot = `${env.SANDBOX_URL_API ?? ''}/shots/${rel}/${n.shot}`;
   return g;
 }
 
@@ -459,31 +452,43 @@ Keep the diff minimal. Do not install, add or upgrade packages unless the reques
     console.log(`\n${v.decision}` + (v.primary ? ` — ${v.primary.metric} lift ${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : ''));
   },
 
-  // Worker for the dashboard textbox: pull queued requests from Blob and run them one at a time.
+  // The worker is also the backend: the Vercel API routes forward /runs and /request here (port 3002).
   async watch() {
-    const { list, del } = await import('@vercel/blob');
-    need(env.BLOB_READ_WRITE_TOKEN, 'BLOB_READ_WRITE_TOKEN (vercel env pull .env.local)');
-    console.log('watching for dashboard requests…');
-    for (;;) {
-      const { blobs } = await list({ prefix: 'requests/' });
-      for (const b of blobs.sort((x, y) => x.pathname.localeCompare(y.pathname))) {
-        const r = await (await fetch(b.url)).json();
-        await del(b.url);
-        console.log(`\n→ ${r.type ?? 'request'} ${r.id ?? r.workflow}: ${r.change ?? ''}`);
-        try {
-          if (r.type === 'iterate') await cmds.iterate(r.id, r.change);
-          else if (r.type === 'approve') await cmds.approve(r.id);
-          else if (r.type === 'base') await cmds.base(r.repo);
-          else await start({ workflow: r.workflow, change: r.change, repo: r.repo });
-        } catch (e) {
-          console.error('failed:', e.message);
-          const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').sort().map((f) => f.slice(0, -5))
-            .map(load).sort((x, y) => x.log[0].at.localeCompare(y.log[0].at)).at(-1)?.id;
-          if (id) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
-        }
-        await Promise.all(uploads);
+    const queue = [];
+    const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+    createServer(async (req, res) => {
+      const { pathname } = new URL(req.url, 'http://x');
+      if (req.method === 'GET' && pathname === '/runs') {
+        const runs = readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => load(f.slice(0, -5)));
+        return json(res, 200, { runs: runs.sort((a, b) => (b.log[0]?.at ?? '').localeCompare(a.log[0]?.at ?? '')), pending: queue.length });
       }
-      await new Promise((ok) => setTimeout(ok, 1500));
+      if (req.method === 'POST' && pathname === '/request') {
+        let body = ''; for await (const c of req) body += c;
+        queue.push(JSON.parse(body)); return json(res, 200, { queued: true, pending: queue.length });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/shots/')) {
+        const f = join(RUNS, '.shots', pathname.slice(7));
+        if (!f.startsWith(join(RUNS, '.shots')) || !existsSync(f)) return json(res, 404, { error: 'not found' });
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }); return res.end(readFileSync(f));
+      }
+      json(res, 404, { error: 'not found' });
+    }).listen(Number(env.WORKER_PORT || 3002), '0.0.0.0');
+    console.log('worker listening; waiting for requests…');
+    for (;;) {
+      const r = queue.shift();
+      if (!r) { await new Promise((ok) => setTimeout(ok, 300)); continue; }
+      console.log(`\n→ ${r.type ?? 'request'} ${r.id ?? r.repo ?? ''}: ${r.change ?? ''}`);
+      try {
+        if (r.type === 'iterate') await cmds.iterate(r.id, r.change);
+        else if (r.type === 'approve') await cmds.approve(r.id);
+        else if (r.type === 'base') await cmds.base(r.repo);
+        else await start({ workflow: r.workflow, change: r.change, repo: r.repo });
+      } catch (e) {
+        console.error('failed:', e.message);
+        const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json' && f !== 'base.json').map((f) => load(f.slice(0, -5)))
+          .sort((x, y) => x.log[0].at.localeCompare(y.log[0].at)).at(-1)?.id ?? (r.type === 'base' ? 'base' : null);
+        if (id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+      }
     }
   },
 

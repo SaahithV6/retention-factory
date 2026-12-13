@@ -245,7 +245,9 @@ async function load() {
   try {
     const res = await fetch('/api/runs', { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
-    runs = (await res.json()).runs;
+    const j = await res.json();
+    runs = j.runs;
+    if (j.waking) { $('run').innerHTML = '<div class="card mut">Waking the Droid worker in its Vercel Sandbox… (first start takes a few minutes)</div>'; return; }
   } catch { // static fallback (local preview)
     const ids = await (await fetch('runs/index.json')).json();
     runs = (await Promise.all(ids.map(async (id) => (await fetch(`runs/${id}.json`)).json()))).reverse();

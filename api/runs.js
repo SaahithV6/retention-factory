@@ -1,22 +1,15 @@
-// Latest snapshot of every run plus the pending queue. Snapshots are immutable paths
-// (runs/<id>/<timestamp>.json) so the public Blob CDN never serves a stale one.
-import { list } from '@vercel/blob';
+// Runs come straight from the worker in the Sandbox. If it's asleep, wake it and say so.
+import { workerUrl, wake } from '../sandbox/wake.js';
 
 export async function GET() {
-  const all = [];
-  for (let cursor; ;) {
-    const page = await list({ cursor, limit: 1000 });
-    all.push(...page.blobs);
-    if (!page.hasMore) break;
-    cursor = page.cursor;
+  const api = await workerUrl();
+  if (api) {
+    try {
+      const r = await fetch(`${api}/runs`, { signal: AbortSignal.timeout(4000) });
+      if (r.ok) return Response.json(await r.json(), { headers: { 'Cache-Control': 'no-store' } });
+    } catch {}
   }
-  const latest = new Map();
-  for (const b of all.filter((b) => b.pathname.startsWith('runs/'))) {
-    const id = b.pathname.split('/')[1];
-    if (!latest.has(id) || b.pathname > latest.get(id).pathname) latest.set(id, b);
-  }
-  const runs = await Promise.all([...latest.values()].map(async (b) => (await fetch(b.url)).json()));
-  const pending = all.filter((b) => b.pathname.startsWith('requests/')).length;
-  return Response.json({ runs: runs.sort((a, b) => (b.log[0]?.at ?? '').localeCompare(a.log[0]?.at ?? '')), pending },
-    { headers: { 'Cache-Control': 'no-store' } });
+  await wake(); // resumes the sandbox and starts the worker; the next poll gets data
+  return Response.json({ runs: [], pending: 0, waking: true }, { headers: { 'Cache-Control': 'no-store' } });
 }
+export const config = { maxDuration: 60 };
