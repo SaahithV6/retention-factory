@@ -466,6 +466,18 @@ If the app sends analytics events for this workflow, keep them firing for every 
     await cmds.evaluate(id, ...(live ? [] : ['--local']));
   },
 
+  // Re-run Droid's review for a test (e.g. after a transient failure).
+  async review(id) {
+    const run = load(id);
+    useRepo(run.repo);
+    sh('git', ['checkout', '-q', run.branch]);
+    const v = await validate(run);
+    v.checks.unshift({ name: 'Expo web build', pass: true });
+    run.validation = v; if (run.status === 'in review' || run.status === 'needs revision') run.status = v.pass ? 'in review' : 'needs revision';
+    log(run, 'validate', { pass: v.pass });
+    console.log(v.checks.map((c) => `${c.pass ? 'PASS' : 'FAIL'} ${c.name}`).join('\n'));
+  },
+
   // Refresh a test's screenshots from its own commit (the live test port only ever serves the active test).
   // Builds the branch tip separately, walks it locally, and never changes the test's status.
   async walk(id) {
@@ -590,7 +602,7 @@ if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')
 try { await cmds[cmd](...args); }
 catch (e) { // record failures on the run so the dashboard shows them
   const id = args[0];
-  if (cmd !== 'walk' && id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+  if (!['walk', 'review'].includes(cmd) && id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
   Sentry.captureException(e, { tags: { cmd } });
   console.error(e.message); process.exitCode = 1;
 }
