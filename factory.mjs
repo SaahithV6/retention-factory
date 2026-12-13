@@ -81,7 +81,8 @@ async function buildWeb(dir, run, variant) {
   const conf = orig && JSON.parse(orig);
   if (conf?.expo?.web?.output && conf.expo.web.output !== 'single') { conf.expo.web.output = 'single'; writeFileSync(appJson, JSON.stringify(conf, null, 2)); }
   try {
-    await shA('npx', ['expo', 'export', '-p', 'web', '--output-dir', site], dir,
+    // --clear: checkouts share one build folder and Metro's file cache misses changes between commits
+    await shA('npx', ['expo', 'export', '-p', 'web', '--clear', '--output-dir', site], dir,
       { env: { ...env, CI: '1', EXPO_PUBLIC_VARIANT: variant, EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
   } finally { if (orig) writeFileSync(appJson, orig); }
   writeFileSync(join(out, '.vercel', 'output', 'config.json'),
@@ -150,7 +151,7 @@ async function devServer(dir, run) {
   const sha = sh('git', ['rev-parse', 'HEAD'], dir);
   if (!dev || dev.dir !== dir || dev.sha !== sha) {
     if (dev) { dev.proc.kill(); await new Promise((ok) => dev.proc.once('exit', ok).once('error', ok)); }
-    const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
+    const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--clear', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
       env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
     dev = { dir, proc, sha };
   }
