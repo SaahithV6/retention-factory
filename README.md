@@ -35,7 +35,7 @@ Needs `droid` (Factory CLI, BYOK via Vercel AI Gateway), `gh`, and a git checkou
 
 The app (Next.js on Vercel) must:
 
-- Initialize `posthog-js` with `person_profiles: 'identified_only'` off (default `always` is fine) so anonymous users get a stable `distinct_id`.
+- Initialize `posthog-js` with `person_profiles: 'always'` so anonymous users get a person and their returns are counted.
 - Read experiment flags through PostHog (`posthog.getFeatureFlag(flag)` or `useFeatureFlagVariantKey(flag)`). That call emits `$feature_flag_called`, which is how exposure is counted.
 - Capture events for real activity (autocapture + `$pageview` is enough). Any non-flag event after `RETURN_AFTER_SEC` counts as a return.
 - Keep each workflow in a findable place in the code (e.g. `app/onboarding/`), so `propose onboarding` has something to read.
