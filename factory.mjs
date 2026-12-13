@@ -6,7 +6,7 @@
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, appendFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, basename } from 'node:path';
 
 for (const f of ['.env', '.env.local']) try { process.loadEnvFile(new URL(f, import.meta.url)); } catch {}
 const env = process.env;
@@ -67,20 +67,19 @@ function expoOnVercel(dir = APP_DIR) {
 
 // Vercel deploy of the app dir with the variant baked into the Expo web build.
 function deploy(cwd, run, variant) {
-  const out = sh('vercel', ['deploy', '--yes', ...(env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : []),
+  // Control (a main worktree) and test (the branch) land in one Vercel project named after the app.
+  const out = sh('vercel', ['deploy', '--yes', '--project', env.VERCEL_PROJECT || basename(APP_DIR), ...(env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : []),
     '-b', `EXPO_PUBLIC_VARIANT=${variant}`, '-b', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`,
     '-e', `EXPO_PUBLIC_VARIANT=${variant}`, '-e', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`], cwd);
-  unprotect(cwd);
+  unprotect();
   return out.split('\n').filter((l) => l.startsWith('https://')).pop();
 }
 
 // Variant URLs must open signed out and inside the dashboard's iframes, so turn off Vercel Authentication.
-function unprotect(cwd) {
-  const f = join(cwd, '.vercel', 'project.json');
-  if (!existsSync(f)) return;
-  const { projectId, orgId } = JSON.parse(readFileSync(f, 'utf8'));
-  execFileSync('vercel', ['api', `/v9/projects/${projectId}?teamId=${orgId}`, '-X', 'PATCH', '--input', '-'],
-    { cwd, input: '{"ssoProtection":null}', stdio: ['pipe', 'ignore', 'inherit'] });
+function unprotect() {
+  const project = env.VERCEL_PROJECT || basename(APP_DIR);
+  execFileSync('vercel', ['api', `/v9/projects/${project}${env.VERCEL_SCOPE ? `?slug=${env.VERCEL_SCOPE}` : ''}`, '-X', 'PATCH', '--input', '-'],
+    { input: '{"ssoProtection":null}', stdio: ['pipe', 'ignore', 'inherit'] });
 }
 
 // Walk both deployed versions and attach the screen graphs (screenshots on Blob) to the run.
