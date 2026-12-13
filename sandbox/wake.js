@@ -17,7 +17,7 @@ export async function wake() {
   env.SANDBOX_URL_TEST = sbx.domain(3001);
   await sbx.runCommand({
     cmd: 'bash', args: ['-lc', 'git pull -q --ff-only || true; bash sandbox/setup.sh >> /tmp/setup.log 2>&1 && PATH=$HOME/.local/bin:$PATH node factory.mjs watch >> /tmp/worker.log 2>&1'],
-    detached: true, env,
+    detached: true, env, cwd: '/vercel/retention-factory', // where source.git is cloned
   });
   return 'started';
 }
