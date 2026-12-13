@@ -1,142 +1,87 @@
 {
   "id": "base",
   "base": true,
+  "repo": "AyubM/expo-demo-app",
   "workflow": "onboarding",
   "change": "",
   "status": "base",
   "log": [
     {
-      "at": "2026-12-13T20:56:51.658Z",
+      "at": "2026-12-13T21:24:48.795Z",
       "step": "base",
-      "screens": 6
+      "repo": "AyubM/expo-demo-app",
+      "screens": 4
     }
   ],
-  "deployments": {
-    "control": "https://retention-factory.vercel.app/test/onboarding.html"
-  },
   "flows": {
     "control": {
-      "url": "https://retention-factory.vercel.app/test/onboarding.html",
+      "url": "http://127.0.0.1:44915/",
       "nodes": [
         {
           "id": 0,
-          "title": "Welcome to Demo",
+          "title": "Follow the sleigh",
           "path": [],
           "depth": 0,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-0.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-0.png",
           "deadEnd": false
         },
         {
           "id": 1,
-          "title": "Create account",
+          "title": "Cookies for Santa",
           "path": [
-            "Get started"
+            "Continue"
           ],
           "depth": 1,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-1.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-1.png",
           "deadEnd": false
         },
         {
           "id": 2,
-          "title": "Pick interests",
+          "title": "You're set",
           "path": [
-            "Get started",
-            "Continue"
+            "Continue",
+            "Leave these for Santa"
           ],
           "depth": 2,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-2.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-2.png",
           "deadEnd": false
         },
         {
           "id": 3,
-          "title": "Turn on notifications",
+          "title": "Santa tracker",
           "path": [
-            "Get started",
             "Continue",
-            "Continue"
+            "Leave these for Santa",
+            "Start tracking"
           ],
           "depth": 3,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-3.png",
-          "deadEnd": false
-        },
-        {
-          "id": 4,
-          "title": "Home",
-          "path": [
-            "Get started",
-            "Continue",
-            "Continue",
-            "Enable"
-          ],
-          "depth": 4,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-4.png",
-          "deadEnd": false
-        },
-        {
-          "id": 5,
-          "title": "Settings",
-          "path": [
-            "Get started",
-            "Continue",
-            "Continue",
-            "Enable",
-            "Settings"
-          ],
-          "depth": 5,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-5.png",
-          "deadEnd": false
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-3.png",
+          "deadEnd": true
         }
       ],
       "edges": [
         {
           "from": 0,
           "to": 1,
-          "label": "Get started",
+          "label": "Continue",
           "back": false
         },
         {
           "from": 1,
           "to": 2,
-          "label": "Continue",
+          "label": "Leave these for Santa",
           "back": false
-        },
-        {
-          "from": 1,
-          "to": 0,
-          "label": "Back",
-          "back": true
         },
         {
           "from": 2,
           "to": 3,
-          "label": "Continue",
+          "label": "Start tracking",
           "back": false
-        },
-        {
-          "from": 3,
-          "to": 4,
-          "label": "Enable",
-          "back": false
-        },
-        {
-          "from": 3,
-          "to": 4,
-          "label": "Maybe later",
-          "back": false
-        },
-        {
-          "from": 4,
-          "to": 5,
-          "label": "Settings",
-          "back": false
-        },
-        {
-          "from": 5,
-          "to": 4,
-          "label": "Done",
-          "back": true
         }
       ]
     }
+  },
+  "builds": {
+    "control": "/home/lain_iwakura/Documents/sleigh-backlog/retention-factory/runs/.web-base-control"
   }
 }

@@ -59,6 +59,11 @@
   <header><h1>Retention Factory</h1></header>
 
   <div class="card">
+    <div class="row" style="margin:0 0 10px">
+      <input id="repo" list="repos" placeholder="GitHub repo — search Expo projects or type owner/name" autocomplete="off">
+      <datalist id="repos"></datalist>
+      <button id="load" class="ghost">Load app</button>
+    </div>
     <div id="ctx" class="small mut" style="margin-bottom:8px"></div>
     <textarea id="text"></textarea>
     <div class="row">
@@ -96,16 +101,25 @@ function setMode(m, r) {
   $('text').placeholder = m === 'review' ? 'Not quite? Tell Droid what to change' : busy ? 'Droid is working on it…'
     : 'Describe a change to onboarding, e.g. “Add a progress bar to every screen and let people skip notifications”';
   $('send').textContent = m === 'review' ? 'Send feedback' : 'Build it';
-  $('ctx').innerHTML = m === 'new' ? 'Start from the current app' : `${m === 'review' ? 'Reviewing' : 'Building'}: “${esc(r.change)}”`
+  $('ctx').innerHTML = m === 'new' ? `Start from the current app${runs.find((x) => x.base)?.repo ? ` (${esc(runs.find((x) => x.base).repo)})` : ''}` : `${m === 'review' ? 'Reviewing' : 'Building'}: “${esc(r.change)}”`
     + (m === 'review' ? ' · <a id="fresh" style="cursor:pointer">start a different change</a>' : '');
   if ($('fresh')) $('fresh').onclick = () => { fresh = true; current = null; render(); };
 }
 $('send').onclick = async () => {
   const text = $('text').value, r = active();
-  if (await send(mode === 'review' ? { type: 'iterate', id: r.id, text } : { type: 'request', text })) { $('text').value = ''; fresh = false; }
+  const repo = $('repo').value.trim() || runs.find((x) => x.base)?.repo || undefined;
+  if (await send(mode === 'review' ? { type: 'iterate', id: r.id, text } : { type: 'request', text, repo })) { $('text').value = ''; fresh = false; }
 };
 $('publish').onclick = (e) => { e.target.disabled = true; send({ type: 'approve', id: active().id }).finally(() => (e.target.disabled = false)); };
 const active = () => runs.find((x) => x.id === current);
+try { $('repo').value = localStorage.getItem('rf-repo') || ''; } catch {}
+let lookup;
+$('repo').oninput = () => { clearTimeout(lookup); lookup = setTimeout(async () => {
+  const { repos } = await (await fetch(`/api/repos?q=${encodeURIComponent($('repo').value)}`)).json();
+  $('repos').innerHTML = repos.map((r) => `<option value="${esc(r.name)}">${esc(r.description ?? '')} ★${r.stars}</option>`).join('');
+}, 300); };
+$('load').onclick = () => { try { localStorage.setItem('rf-repo', $('repo').value.trim()); } catch {}
+  fresh = true; send({ type: 'base', repo: $('repo').value.trim() }); };
 
 // ---- flow tree: rows by tap depth, loops dashed orange, dead ends dashed red ----
 function tree(full, variant, curId) {
@@ -171,7 +185,8 @@ function render() {
   current = r.base ? null : r.id;
   setMode(r.base || r.status === 'published' || r.status === 'failed' ? 'new' : NOW[r.status] ? 'busy' : 'review', r);
   if (r.base) {
-    $('run').innerHTML = `<div class="card"><div class="mut small">The current app, walked screen by screen</div>
+    if (!$('repo').value && r.repo) $('repo').value = r.repo;
+    $('run').innerHTML = `<div class="card"><div class="mut small">${r.status === 'walking flows' ? `Loading ${esc(r.repo ?? 'app')}…` : `${esc(r.repo ?? 'The current app')}, walked screen by screen`}</div>
       <div class="phones" style="margin-top:12px">${phone(r, 'control', 'Current')}${phone(r, 'test', 'Your change')}</div>${controls(r)}</div>`;
     wire(r); older(list, null); return;
   }
@@ -222,7 +237,7 @@ async function load() {
 setInterval(() => { if (!playing || !runs.length) return;
   const r = (!fresh && runs.find((x) => x.id === current)) || runs.filter((x) => !x.base)[0] || runs.find((x) => x.base);
   step = (step + 1) % steps(r); render(); }, 1800);
-setInterval(load, 5000);
+setInterval(load, 2000);
 load();
 </script>
 </body>

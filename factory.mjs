@@ -4,13 +4,17 @@
 // as separate deployments tagged with app_variant. PostHog collects engagement
 // from both; `evaluate` scores them on the metrics in METRICS.md.
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, appendFileSync } from 'node:fs';
-import { join, resolve, basename } from 'node:path';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createServer } from 'node:http';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { join, resolve, basename, extname } from 'node:path';
 
 for (const f of ['.env', '.env.local']) try { process.loadEnvFile(new URL(f, import.meta.url)); } catch {}
 const env = process.env;
-const APP_DIR = resolve(env.APP_DIR || './app');
+let APP_DIR = resolve(env.APP_DIR || './app'); // switched per run by useRepo()
+let PROJECT = env.VERCEL_PROJECT || basename(APP_DIR).toLowerCase();
+const APPS = new URL('./apps/', import.meta.url).pathname;
 const PH_HOST = env.POSTHOG_HOST || 'https://us.posthog.com';
 const PH_INGEST = env.POSTHOG_INGEST_HOST || 'https://us.i.posthog.com';
 const RUNS = new URL('./runs/', import.meta.url).pathname;
@@ -34,6 +38,8 @@ const uploads = new Set();
 let seq = 0; // keeps same-millisecond snapshots distinct and sortable
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const shA = async (cmd, args, cwd = APP_DIR, opts = {}) => (await promisify(execFile)(cmd, args, { cwd, maxBuffer: 64e6, ...opts })).stdout.trim();
+const droidA = (prompt, auto, cwd = APP_DIR) => shA('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
 const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
 
 // Last top-level {...} block in Droid's text output.
@@ -57,69 +63,105 @@ function findClose(t, start) {
   return -1;
 }
 
-// Expo web export is what Vercel serves; add the config if the app doesn't have it.
-function expoOnVercel(dir = APP_DIR) {
-  const f = join(dir, 'vercel.json');
-  if (existsSync(f)) return;
-  writeFileSync(f, JSON.stringify({ buildCommand: 'npx expo export -p web', outputDirectory: 'dist', framework: null,
-    rewrites: [{ source: '/(.*)', destination: '/' }] }, null, 2) + '\n');
+// GitHub repo (owner/name) → the local checkout the factory works in.
+function useRepo(repo) {
+  if (!repo) return; // CLI fallback: APP_DIR from env
+  need(/^[\w.-]+\/[\w.-]+$/.test(repo), 'repo as owner/name');
+  APP_DIR = join(APPS, repo.replace('/', '__'));
+  PROJECT = env.VERCEL_PROJECT || slug(repo.split('/')[1]);
+  mkdirSync(APPS, { recursive: true });
+  if (!existsSync(APP_DIR)) sh('gh', ['repo', 'clone', repo, APP_DIR, '--', '-q'], APPS);
+  else sh('git', ['fetch', '-q', 'origin']);
+  if (!existsSync(join(APP_DIR, 'node_modules'))) sh('npm', ['install', '--silent', '--no-audit', '--no-fund']);
 }
 
-// Vercel deploy of the app dir with the variant baked into the Expo web build.
-function deploy(cwd, run, variant) {
-  // Control (a main worktree) and test (the branch) land in one Vercel project named after the app.
-  const project = env.VERCEL_PROJECT || basename(APP_DIR), scope = env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : [];
-  try { sh('vercel', ['project', 'inspect', project, ...scope], cwd); }
-  catch { sh('vercel', ['project', 'add', project, ...scope], cwd); } // first deploy of this app
-  const out = sh('vercel', ['deploy', '--yes', '--project', project, ...scope,
-    '-b', `EXPO_PUBLIC_VARIANT=${variant}`, '-b', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`,
-    '-e', `EXPO_PUBLIC_VARIANT=${variant}`, '-e', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`], cwd);
-  unprotect();
-  return out.split('\n').filter((l) => l.startsWith('https://')).pop();
+// Expo web export on this machine: much faster than a remote Vercel build, and the walk can start
+// before the upload finishes. Static output ('single') is forced for the build only; app.json is restored.
+async function buildWeb(dir, run, variant) {
+  const out = join(RUNS, `.web-${run.id}-${variant}`), site = join(out, '.vercel', 'output', 'static'); // Build Output API layout
+  rmSync(out, { recursive: true, force: true });
+  const appJson = join(dir, 'app.json'), orig = existsSync(appJson) ? readFileSync(appJson, 'utf8') : null;
+  const conf = orig && JSON.parse(orig);
+  if (conf?.expo?.web?.output && conf.expo.web.output !== 'single') { conf.expo.web.output = 'single'; writeFileSync(appJson, JSON.stringify(conf, null, 2)); }
+  try {
+    await shA('npx', ['expo', 'export', '-p', 'web', '--output-dir', site], dir,
+      { env: { ...env, CI: '1', EXPO_PUBLIC_VARIANT: variant, EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
+  } finally { if (orig) writeFileSync(appJson, orig); }
+  writeFileSync(join(out, '.vercel', 'output', 'config.json'),
+    JSON.stringify({ version: 3, routes: [{ handle: 'filesystem' }, { src: '/(.*)', dest: '/index.html' }] }));
+  return { out, site };
 }
 
-// Variant URLs must open signed out and inside the dashboard's iframes, so turn off Vercel Authentication.
-function unprotect() {
-  const project = env.VERCEL_PROJECT || basename(APP_DIR);
-  execFileSync('vercel', ['api', `/v9/projects/${project}${env.VERCEL_SCOPE ? `?slug=${env.VERCEL_SCOPE}` : ''}`, '-X', 'PATCH', '--input', '-'],
-    { input: '{"ssoProtection":null}', stdio: ['pipe', 'ignore', 'inherit'] });
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
+  '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.jpg': 'image/jpeg' };
+// Local static server with SPA fallback, so the walker doesn't wait for Vercel.
+function serve(dir) {
+  return new Promise((ok) => {
+    const srv = createServer((req, res) => {
+      let f = join(dir, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+      if (!f.startsWith(dir) || !existsSync(f) || statSync(f).isDirectory()) f = join(dir, 'index.html');
+      res.writeHead(200, { 'Content-Type': TYPES[extname(f)] ?? 'application/octet-stream' });
+      res.end(readFileSync(f));
+    });
+    srv.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${srv.address().port}/`, close: () => srv.close() }));
+  });
 }
 
-// Walk both deployed versions and attach the screen graphs (screenshots on Blob) to the run.
-async function flows(run, variants = ['control', 'test']) {
+// Upload the prebuilt output; Vercel serves it without building anything.
+async function deployStatic(dir) {
+  const scope = env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : [];
+  try { await shA('vercel', ['project', 'inspect', PROJECT, ...scope], dir); }
+  catch { await shA('vercel', ['project', 'add', PROJECT, ...scope], dir); } // first deploy of this app
+  const out = await shA('vercel', ['deploy', dir, '--prebuilt', '--yes', '--project', PROJECT, ...scope], dir);
+  await unprotect();
+  try { return JSON.parse(out).deployment.url; } catch { return out.match(/https:\/\/\S+\.vercel\.app/)?.[0]; }
+}
+
+// Variant URLs must open signed out and inside iframes, so turn off Vercel Authentication.
+async function unprotect() {
+  const child = execFile('vercel', ['api', `/v9/projects/${PROJECT}${env.VERCEL_SCOPE ? `?slug=${env.VERCEL_SCOPE}` : ''}`, '-X', 'PATCH', '--input', '-']);
+  child.stdin.end('{"ssoProtection":null}');
+  await new Promise((ok) => child.on('close', ok));
+}
+
+// Walk one version and upload its screenshots to Blob.
+async function walk(run, variant, url) {
   const { crawl } = await import('./crawl.mjs');
   const { put } = await import('@vercel/blob');
-  run.flows ??= {};
-  for (const variant of variants) {
-    const url = run.deployments?.[variant];
-    if (!url) continue;
-    const dir = join(RUNS, `.flows-${run.id}`, variant);
-    const g = await crawl(url, dir);
-    const stamp = Date.now();
-    for (const n of g.nodes) n.shot = (await put(`flows/${run.id}/${variant}/${stamp}-${n.shot}`, readFileSync(join(dir, n.shot)),
-      { access: 'public', addRandomSuffix: false, contentType: 'image/png' })).url;
-    run.flows[variant] = g;
-  }
+  const dir = join(RUNS, `.flows-${run.id}`, variant);
+  rmSync(dir, { recursive: true, force: true });
+  const g = await crawl(url, dir), stamp = Date.now();
+  await Promise.all(g.nodes.map(async (n) => (n.shot = (await put(`flows/${run.id}/${variant}/${stamp}-${n.shot}`, readFileSync(join(dir, n.shot)),
+    { access: 'public', addRandomSuffix: false, contentType: 'image/png' })).url)));
+  return g;
 }
 
-// main checked out next to the branch, for the control deployment.
-function controlDir(run) {
-  const wt = join(RUNS, `.wt-${run.id}`);
-  const appRel = sh('git', ['rev-parse', '--show-prefix']); // APP_DIR relative to repo root
-  sh('git', ['fetch', 'origin', 'main']);
+// Build and walk locally: the phones only need screenshots, so nothing goes to Vercel until Publish.
+async function ship(run, variant, dir) {
+  const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
+  try { run.flows = { ...run.flows, [variant]: await walk(run, variant, local.url) }; }
+  finally { local.close(); }
+  run.builds = { ...run.builds, [variant]: out };
+  save(run);
+}
+
+// main checked out next to the branch, for the control version. Shares the app's node_modules.
+function controlDir() {
+  const wt = join(RUNS, `.wt-${basename(APP_DIR)}`);
+  sh('git', ['fetch', '-q', 'origin', 'main']);
   if (!existsSync(wt)) sh('git', ['worktree', 'add', '--detach', wt, 'origin/main']);
-  else sh('git', ['checkout', '--detach', 'origin/main'], wt);
-  expoOnVercel(join(wt, appRel));
-  return join(wt, appRel);
+  else sh('git', ['checkout', '-q', '--detach', 'origin/main'], wt);
+  if (!existsSync(join(wt, 'node_modules'))) symlinkSync(join(APP_DIR, 'node_modules'), join(wt, 'node_modules'));
+  return wt;
 }
 
 // Factory Primitives validation: does the Droid-built artifact do what was asked without breaking measurement?
-function validate(run) {
+async function validate(run) {
   const grep = (word) => { try { return !!sh('git', ['grep', '-l', word, '--', ':!node_modules']); } catch { return false; } };
   const events = { name: 'PostHog onboarding events still in code', pass: grep('onboarding_step_viewed') && grep('onboarding_completed') };
   let review;
   try {
-    review = lastJson(droid(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
+    review = lastJson(await droidA(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
 The developer asked for: "${run.change}"
 Check: (1) the diff implements that request; (2) nothing outside the request changed behavior; (3) every onboarding screen still fires onboarding_step_viewed with the right 1-based step and step_name, and onboarding_completed fires at the end. Do not edit files.
 Reply with only JSON: {"pass": true|false, "checks": [{"name": "...", "pass": true|false, "note": "..."}]}`));
@@ -291,66 +333,71 @@ async function phRows(id) {
 }
 
 // ---------- commands ----------
+async function start({ workflow = 'onboarding', change, repo }) {
+  need(change, 'request <workflow> "<what you want, in plain text>"');
+  const name = slug(change.split(/\s+/).slice(0, 5).join(' '));
+  const id = `${new Date().toISOString().slice(5, 10)}-${name}`;
+  const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null; // reuse the walked base as control
+  const same = base?.flows?.control && (base.repo ?? null) === (repo ?? null);
+  const run = save({ id, repo: repo ?? null, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [],
+    ...(same && { builds: { control: base.builds?.control }, flows: { control: base.flows.control } }) });
+  log(run, 'request', { change, repo });
+  await cmds.iterate(id);
+}
+
 const cmds = {
-  // The app as it is today: deploy main (or use a given URL) and walk it. Every run starts from this.
-  async base(url) {
-    const run = { id: 'base', base: true, workflow: 'onboarding', change: '', status: 'walking flows', log: [] };
-    save(run);
-    run.deployments = { control: url || deploy(controlDir(run), run, 'control') };
-    await flows(run, ['control']);
+  // The app as it is today (main of the repo, or any URL): build, walk, deploy. Every run starts from this.
+  async base(arg) {
+    const repo = arg && !arg.startsWith('http') ? arg : !arg ? env.APP_REPO : undefined;
+    useRepo(repo);
+    const run = save({ id: 'base', base: true, repo: repo ?? null, workflow: 'onboarding', change: '', status: 'walking flows', log: [] });
+    if (arg?.startsWith('http')) { run.flows = { control: await walk(run, 'control', arg) }; }
+    else await ship(run, 'control', controlDir());
     run.status = 'base';
-    log(run, 'base', { screens: run.flows.control.nodes.length });
-    console.log(`base: ${run.flows.control.nodes.length} screens at ${run.deployments.control}`);
+    log(run, 'base', { repo: run.repo, screens: run.flows.control.nodes.length });
+    console.log(`base: ${run.flows.control.nodes.length} screens`);
   },
 
   // Developer describes the change in plain text; Droid builds it and we return a preview.
-  async request(workflow, ...words) {
-    const change = words.join(' ');
-    need(workflow && change, 'request <workflow> "<what you want, in plain text>"');
-    const name = slug(change.split(/\s+/).slice(0, 5).join(' '));
-    const id = `${new Date().toISOString().slice(5, 10)}-${name}`;
-    const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null; // control = the walked base, no need to redo it
-    const run = save({ id, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [],
-      ...(base && { deployments: { control: base.deployments.control }, flows: { control: base.flows.control } }) });
-    log(run, 'request', { change });
-    await cmds.iterate(id);
-  },
+  async request(workflow, ...words) { return start({ workflow, change: words.join(' '), repo: env.APP_REPO }); },
 
-  // Droid builds (or revises, given feedback) the variant on its branch; prints a preview URL to review.
+  // Droid builds (or revises, given feedback) the variant on its branch, then build/walk/deploy/validate run together.
   async iterate(id, ...feedback) {
     const run = load(id), note = feedback.join(' ');
+    useRepo(run.repo);
     const exists = sh('git', ['branch', '--list', run.branch]);
-    sh('git', ['checkout', ...(exists ? [] : ['-b']), run.branch]);
-    expoOnVercel();
+    sh('git', ['checkout', '-q', ...(exists ? [run.branch] : ['-b', run.branch, 'origin/main'])]);
     run.status = 'building'; log(run, 'build', { feedback: note || null });
     const summary = droid(note
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
       : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
 Implement it.
-Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed) firing for every step, renumbering steps if you add or remove any. Run lint/typecheck if available.`, 'medium');
+Keep the diff minimal. If the app sends PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed), keep them firing for every step. Run lint/typecheck if available.`, 'medium');
     sh('git', ['add', '-A']);
-    sh('git', ['commit', '-m', `${run.name}: ${note || run.change}`]);
-    sh('git', ['push', '-u', 'origin', run.branch]);
+    sh('git', ['commit', '-q', '-m', `${run.name}: ${note || run.change}`]);
     log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
-    run.status = 'validating'; save(run);
-    const v = validate(run);
-    log(run, 'validate', v);
-    run.status = 'deploying'; save(run);
-    const url = deploy(APP_DIR, run, 'test'); // Vercel runs the Expo web build; a failed build throws here
-    v.checks.unshift({ name: 'Expo web build on Vercel', pass: !!url });
-    run.deployments = { control: run.deployments?.control ?? deploy(controlDir(run), run, 'control'), test: url };
     run.status = 'walking flows'; save(run);
-    await flows(run, run.flows?.control ? ['test'] : ['control', 'test']);
-    run.status = v.pass && url ? 'in review' : 'needs revision'; run.validation = v;
-    log(run, 'iterate', { feedback: note || null, previewUrl: url, validation: v.pass && !!url,
+    const [v, built] = await Promise.all([
+      validate(run),
+      Promise.all([ship(run, 'test', APP_DIR), run.flows?.control ? null : ship(run, 'control', controlDir())]).then(() => true, (e) => e),
+      shA('git', ['push', '-q', '-u', 'origin', run.branch]),
+    ]);
+    if (built !== true) throw built;
+    v.checks.unshift({ name: 'Expo web build', pass: true });
+    run.status = v.pass ? 'in review' : 'needs revision'; run.validation = v;
+    log(run, 'iterate', { feedback: note || null, validation: v.pass,
       screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
-    console.log(`preview: ${url}\nnot right? node factory.mjs iterate ${id} "<feedback>"   happy? node factory.mjs approve ${id}`);
+    console.log(`ready for review: ${run.flows.test.nodes.length} screens`);
   },
 
   // Designer is satisfied: publish both versions and start measuring. Usage stats exist only from here on.
   async approve(id) {
     const run = load(id);
-    need(run.deployments?.control && run.deployments?.test, 'both deployments (run iterate first)');
+    need(run.builds?.control && run.builds?.test, 'both builds (run iterate first)');
+    useRepo(run.repo);
+    run.status = 'deploying'; save(run);
+    const [control, test] = await Promise.all([deployStatic(run.builds.control), deployStatic(run.builds.test)]);
+    run.deployments = { control, test };
     run.status = 'published';
     log(run, 'publish', run.deployments);
     const live = env.POSTHOG_PROJECT_API_KEY && env.POSTHOG_PERSONAL_API_KEY;
@@ -362,7 +409,7 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
   async walk(id) {
     const run = load(id);
     run.status = 'walking flows'; save(run);
-    await flows(run);
+    for (const v of ['control', 'test']) if (run.deployments?.[v]) run.flows = { ...run.flows, [v]: await walk(run, v, run.deployments[v]) };
     run.status = 'in review';
     log(run, 'iterate', { screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
     console.log(Object.entries(run.flows).map(([v, g]) => `${v}: ${g.nodes.length} screens, ${g.edges.length} taps`).join('\n'));
@@ -410,7 +457,8 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
         try {
           if (r.type === 'iterate') await cmds.iterate(r.id, r.change);
           else if (r.type === 'approve') await cmds.approve(r.id);
-          else await cmds.request(r.workflow, r.change);
+          else if (r.type === 'base') await cmds.base(r.repo);
+          else await start({ workflow: r.workflow, change: r.change, repo: r.repo });
         } catch (e) {
           console.error('failed:', e.message);
           const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').sort().map((f) => f.slice(0, -5))
@@ -419,7 +467,7 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
         }
         await Promise.all(uploads);
       }
-      await new Promise((ok) => setTimeout(ok, 4000));
+      await new Promise((ok) => setTimeout(ok, 1500));
     }
   },
 

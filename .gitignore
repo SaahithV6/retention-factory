@@ -7,3 +7,5 @@ runs/.wt-*
 .vercel
 test/out/
 runs/.flows-*
+apps/
+runs/.web-*

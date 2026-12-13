@@ -21,10 +21,18 @@ async function targets(page) {
 async function screenKey(page) {
   const { text, heading } = await page.evaluate(() => ({
     text: document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 300),
-    heading: (document.querySelector('h1, h2, [role="heading"]')?.innerText || '').trim(),
+    heading: (document.querySelector('h1, h2, [role="heading"]')?.innerText || [...document.querySelectorAll('body *')] // else the biggest text
+      .filter((el) => { // leaf text that's actually on screen (RN-web stacks keep old screens mounted)
+        if (el.childElementCount || !el.innerText?.trim() || el.closest('[aria-hidden="true"]')) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.top < innerHeight && r.bottom > 0 && getComputedStyle(el).visibility !== 'hidden';
+      })
+      .sort((a, b) => parseFloat(getComputedStyle(b).fontSize) - parseFloat(getComputedStyle(a).fontSize))[0]?.innerText || '').trim(),
   }));
   const u = new URL(page.url());
-  return { key: `${u.pathname}${u.hash}|${text}`, title: (heading || text.split(' ').slice(0, 5).join(' ') || u.pathname).slice(0, 40) };
+  // Expo Router gives every screen its own URL, so the URL is the screen. In-place state (counters, toggles)
+  // stays on the same screen, which keeps the walk short.
+  return { key: `${u.pathname}${u.hash}`, title: (heading || text.split(' ').slice(0, 5).join(' ') || u.pathname).slice(0, 40) };
 }
 
 async function fillInputs(page) {
@@ -38,13 +46,13 @@ async function fillInputs(page) {
 
 async function settle(page) {
   await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(600); // RN-web screen transitions
 }
 
 async function tap(page, label) {
   await fillInputs(page);
   const loc = page.locator(CLICKABLE).filter({ hasText: label }).or(page.locator(`[aria-label="${label.replace(/"/g, '\\"')}"]`)).first();
-  await loc.click({ timeout: 3000 });
+  await loc.click({ timeout: 8000 });
   await settle(page);
 }
 
@@ -71,7 +79,7 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
     while (queue.length && nodes.length < maxScreens) {
       const from = queue.shift();
       if (from.depth >= maxDepth) continue;
-      await visit(from.path);
+      try { await visit(from.path); } catch { continue; } // couldn't get back to this screen; skip its branch
       const labels = [...new Set(await targets(page))].slice(0, maxTaps);
       for (const label of labels) {
         if (nodes.length >= maxScreens) break;
