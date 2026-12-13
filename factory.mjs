@@ -82,7 +82,7 @@ function phi(x) { // standard normal CDF (Abramowitz-Stegun 7.1.26)
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
 // ---------- metrics (definitions in METRICS.md) ----------
-// rows: {event, user, ts (ms), variant, session}
+// rows: {event, user, ts (ms), variant, session, step?}
 export function metrics(rows, now = Date.now()) {
   const users = new Map();
   for (const r of rows) {
@@ -93,39 +93,33 @@ export function metrics(rows, now = Date.now()) {
   const arms = {};
   for (const u of users.values()) {
     u.ev.sort((a, b) => a.ts - b.ts);
-    const t0 = u.ev[0].ts, s0 = u.ev[0].session;
-    const a = (arms[u.variant] ??= { users: 0, activated: 0, d1Eligible: 0, d1: 0, w1Eligible: 0, w1: 0,
-      started: 0, completed: 0, ttv: [], sessions7: [], sessionLen: [], sessions: 0, errorSessions: 0 });
+    const t0 = u.ev[0].ts;
+    const a = (arms[u.variant] ??= { users: 0, completed: 0, reached: [], d1Eligible: 0, d1: 0, w1Eligible: 0, w1: 0,
+      onboardTime: [], sessions7: [], sessions: 0, errorSessions: 0 });
     a.users++;
     const day = (r) => Math.floor((r.ts - t0) / DAY);
-    const firstDone = u.ev.find((r) => r.event === 'workflow_completed');
-    if (u.ev.some((r) => r.event === 'workflow_completed' && r.session === s0)) a.activated++;
-    if (firstDone) a.ttv.push(firstDone.ts - t0);
+    const maxStep = Math.max(0, ...u.ev.filter((r) => r.event === 'onboarding_step_viewed').map((r) => Number(r.step ?? r.props?.step)));
+    for (let i = 1; i <= maxStep; i++) a.reached[i - 1] = (a.reached[i - 1] ?? 0) + 1;
+    const done = u.ev.find((r) => r.event === 'onboarding_completed');
+    if (done) { a.completed++; a.onboardTime.push(done.ts - t0); }
     if (now - t0 >= 2 * DAY) { a.d1Eligible++; if (u.ev.some((r) => day(r) === 1)) a.d1++; }
     if (now - t0 >= 8 * DAY) { a.w1Eligible++; if (u.ev.some((r) => day(r) >= 1 && day(r) <= 7)) a.w1++; }
-    a.started += u.ev.filter((r) => r.event === 'workflow_started').length;
-    a.completed += u.ev.filter((r) => r.event === 'workflow_completed').length;
     const bySession = Map.groupBy(u.ev, (r) => r.session);
     a.sessions7.push([...bySession.values()].filter((s) => day(s[0]) <= 6).length);
-    for (const s of bySession.values()) {
-      a.sessions++;
-      a.sessionLen.push(s.at(-1).ts - s[0].ts);
-      if (s.some((r) => r.event === '$exception')) a.errorSessions++;
-    }
+    for (const s of bySession.values()) { a.sessions++; if (s.some((r) => r.event === '$exception')) a.errorSessions++; }
   }
   const out = {};
   for (const [v, a] of Object.entries(arms)) {
     out[v] = {
       users: a.users,
-      activation: a.activated / a.users,
+      onboardingCompletion: a.completed / a.users,
       d1Retention: a.d1Eligible ? a.d1 / a.d1Eligible : null,
       w1Retention: a.w1Eligible ? a.w1 / a.w1Eligible : null,
-      completionRate: a.started ? a.completed / a.started : null,
-      medianTimeToValueSec: median(a.ttv) / 1e3,
+      medianOnboardingSec: median(a.onboardTime) / 1e3,
       sessionsPerUser7d: a.sessions7.reduce((x, y) => x + y, 0) / a.users,
-      medianSessionSec: median(a.sessionLen) / 1e3,
       errorSessionRate: a.errorSessions / a.sessions,
-      _counts: { activated: a.activated, d1: [a.d1, a.d1Eligible], w1: [a.w1, a.w1Eligible] },
+      funnel: [...a.reached].map((n) => (n ?? 0) / a.users), // share of users who reached step i+1
+      _counts: { completed: a.completed, d1: [a.d1, a.d1Eligible], w1: [a.w1, a.w1Eligible] },
     };
   }
   return out;
@@ -139,22 +133,24 @@ export function verdict(m, minUsers = 30) {
     ? ['w1Retention', c._counts.w1, t._counts.w1] : ['d1Retention', c._counts.d1, t._counts.d1];
   if (ck[1] < minUsers || tk[1] < minUsers) return { decision: 'collecting', primary: key };
   const primary = { metric: key, ...ztest(ck[1], ck[0], tk[1], tk[0]) };
-  const activation = ztest(c.users, c._counts.activated, t.users, t._counts.activated);
+  const onboarding = ztest(c.users, c._counts.completed, t.users, t._counts.completed);
   const guardrails = {
     errorSessionRate: t.errorSessionRate <= c.errorSessionRate * 1.1 + 0.005,
-    completionRate: (t.completionRate ?? 0) >= (c.completionRate ?? 0) - 0.02,
+    onboardingCompletion: t.onboardingCompletion >= c.onboardingCompletion - 0.02,
   };
   const ok = Object.values(guardrails).every(Boolean);
   const decision = primary.pValue >= 0.05 ? 'inconclusive'
     : primary.lift > 0 ? (ok ? 'test better' : 'test retains more but trips a guardrail') : 'control better';
-  return { decision, primary, activation, guardrails };
+  return { decision, primary, onboarding, guardrails };
 }
 
 // ---------- simulation ----------
-// Synthetic users with a simple engagement model. Every event carries simulated: true.
+// Synthetic B2C onboarding: users walk the steps, may drop at each, and those who finish come back more.
+// Every event carries simulated: true.
+const STEPS = ['welcome', 'create_account', 'pick_interests', 'enable_notifications'];
 const SIM_DEFAULT = {
-  control: { complete: 0.55, ret1: 0.30, ret7: 0.12, error: 0.03 },
-  test: { complete: 0.65, ret1: 0.36, ret7: 0.16, error: 0.03 },
+  control: { stepPass: [0.85, 0.72, 0.80, 0.85], ret1: 0.40, ret7: 0.18, dropoutReturn: 0.3, error: 0.03 },
+  test: { stepPass: [0.90, 0.80, 0.85, 0.88], ret1: 0.44, ret7: 0.21, dropoutReturn: 0.3, error: 0.03 },
 };
 function rng(seed) { // mulberry32
   return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -168,23 +164,30 @@ export function simulate(run, usersPerArm = 300, now = Date.now(), seed = 1) {
     for (let n = 0; n < usersPerArm; n++) {
       const user = `sim-${run.id}-${variant}-${n}`, platform = platforms[Math.floor(rand() * 3)];
       const t0 = now - rand() * 14 * DAY; // first open somewhere in the last two weeks
-      let s = 0;
-      const session = (start) => {
+      let s = 0, completed = false;
+      const session = (start, first) => {
         const sid = `${user}-s${s++}`;
         let ts = start;
-        const ev = (event, props = {}) => events.push({ event, user, ts: (ts += 2e3 + rand() * 20e3), variant, session: sid, platform, props });
+        const ev = (event, props = {}) => events.push({ event, user, ts: (ts += 2e3 + rand() * 20e3), variant, session: sid, platform, step: props.step, props });
         ev('app_opened');
-        ev('$screen', { $screen_name: run.workflow });
-        ev('workflow_started', { workflow: run.workflow });
-        if (rand() < m.complete) { ts += 15e3 + rand() * 90e3; ev('workflow_completed', { workflow: run.workflow }); }
-        else ev('workflow_abandoned', { workflow: run.workflow, step: 1 + Math.floor(rand() * 3) });
+        if (first) {
+          for (let i = 0; i < STEPS.length; i++) {
+            ev('onboarding_step_viewed', { step: i + 1, step_name: STEPS[i] });
+            if (rand() >= m.stepPass[i]) break;
+            if (i === STEPS.length - 1) { completed = true; ev('onboarding_completed'); }
+          }
+        } else {
+          ev('$screen', { $screen_name: 'home' });
+          ev('core_action');
+        }
         if (rand() < m.error) ev('$exception', { $exception_message: 'simulated error' });
       };
-      session(t0);
+      session(t0, true);
+      const k = completed ? 1 : m.dropoutReturn;
       for (let d = 1; d <= 13; d++) {
-        const pd = d === 1 ? m.ret1 : m.ret1 * (m.ret7 / m.ret1) ** ((d - 1) / 6); // decays to ret7 by day 7
+        const pd = k * (d === 1 ? m.ret1 : m.ret1 * (m.ret7 / m.ret1) ** ((d - 1) / 6)); // decays to ret7 by day 7
         const start = t0 + d * DAY + rand() * 12 * 3600e3;
-        if (start < now && rand() < pd) session(start);
+        if (start < now && rand() < pd) session(start, false);
       }
     }
   }
@@ -218,10 +221,10 @@ async function phCapture(events) {
 async function phRows(id) {
   const rows = [];
   for (let offset = 0; ; offset += 10000) {
-    const page = await phQuery(`SELECT event, distinct_id, toUnixTimestamp(timestamp), properties.app_variant, properties.$session_id
+    const page = await phQuery(`SELECT event, distinct_id, toUnixTimestamp(timestamp), properties.app_variant, properties.$session_id, properties.step
       FROM events WHERE properties.experiment_id = '${slug(id)}' AND timestamp > now() - INTERVAL 30 DAY
       ORDER BY timestamp LIMIT 10000 OFFSET ${offset}`);
-    rows.push(...page.map(([event, user, ts, variant, session]) => ({ event, user, ts: ts * 1e3, variant, session })));
+    rows.push(...page.map(([event, user, ts, variant, session, step]) => ({ event, user, ts: ts * 1e3, variant, session, step })));
     if (page.length < 10000) return rows;
   }
 }
@@ -249,7 +252,7 @@ const cmds = {
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
       : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
 Implement it.
-Keep the diff minimal and keep existing PostHog events (workflow_started/completed/abandoned) firing. Run lint/typecheck if available.`, 'medium');
+Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed) firing for every step, renumbering steps if you add or remove any. Run lint/typecheck if available.`, 'medium');
     sh('git', ['add', '-A']);
     sh('git', ['commit', '-m', `${run.name}: ${note || run.hypothesis}`]);
     sh('git', ['push', '-u', 'origin', run.branch]);
@@ -293,10 +296,11 @@ Keep the diff minimal and keep existing PostHog events (workflow_started/complet
     const m = metrics(rows), v = verdict(m);
     run.result = { metrics: m, verdict: v };
     log(run, 'evaluate', { rows: rows.length, decision: v.decision });
-    const fmt = (x) => x == null ? '—' : x < 1 ? (x * 100).toFixed(1) + '%' : x.toFixed(1);
-    const keys = Object.keys(m.control ?? m.test ?? {}).filter((k) => !k.startsWith('_'));
+    const fmt = (x) => x == null ? '—' : x <= 1 ? (x * 100).toFixed(1) + '%' : x.toFixed(1);
+    const keys = Object.keys(m.control ?? m.test ?? {}).filter((k) => !k.startsWith('_') && k !== 'funnel');
     console.log('metric'.padEnd(22) + 'control'.padStart(10) + 'test'.padStart(10));
     for (const k of keys) console.log(k.padEnd(22) + fmt(m.control?.[k]).padStart(10) + fmt(m.test?.[k]).padStart(10));
+    (m.control?.funnel ?? []).forEach((_, i) => console.log(`reached step ${i + 1}`.padEnd(22) + fmt(m.control.funnel[i]).padStart(10) + fmt(m.test?.funnel[i]).padStart(10)));
     console.log(`\n${v.decision}` + (v.primary ? ` — ${v.primary.metric} lift ${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : ''));
   },
 
@@ -317,8 +321,10 @@ Keep the diff minimal and keep existing PostHog events (workflow_started/complet
     const now = Date.UTC(2026, 11, 13);
     const run = { id: 'selftest', workflow: 'onboarding', sim: SIM_DEFAULT };
     const m = metrics(simulate(run, 2000, now, 7), now);
-    assert(Math.abs(m.control.completionRate - 0.55) < 0.03 && Math.abs(m.test.completionRate - 0.65) < 0.03, 'completion', m);
-    assert(Math.abs(m.control.d1Retention - 0.30) < 0.04 && Math.abs(m.test.d1Retention - 0.36) < 0.04, 'd1', m);
+    const prod = (a) => a.reduce((x, y) => x * y, 1);
+    assert(Math.abs(m.control.onboardingCompletion - prod(SIM_DEFAULT.control.stepPass)) < 0.03, 'control completion', m.control);
+    assert(Math.abs(m.test.onboardingCompletion - prod(SIM_DEFAULT.test.stepPass)) < 0.03, 'test completion', m.test);
+    assert(Math.abs(m.test.funnel[1] - 0.90) < 0.02 && m.test.funnel.length === 4, 'funnel', m.test.funnel);
     assert(verdict(m).decision === 'test better', 'verdict', verdict(m));
     const same = { ...run, sim: { control: SIM_DEFAULT.control, test: SIM_DEFAULT.control } };
     let falsePositives = 0; // at p<0.05 expect ~1 in 20 by chance

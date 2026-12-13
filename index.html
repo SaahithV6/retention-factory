@@ -28,6 +28,10 @@
   ol.log { margin:14px 0 0; padding-left:18px; } ol.log li { margin:2px 0; }
   .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 16px; } @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
   .scroll { overflow-x:auto; }
+  .funnel { margin-top: 16px; } .funnel .row { display:grid; grid-template-columns: 130px 1fr; gap: 10px; align-items:center; margin: 6px 0; font-size: 13px; }
+  .funnel .bars div { height: 14px; border-radius: 4px; margin: 2px 0; color:#fff; font-size: 11px; line-height: 14px; padding-left: 6px; white-space: nowrap; }
+  .funnel .c { background: #a8a29e; } .funnel .t { background: var(--acc); }
+  .legend { font-size: 12px; } .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin: 0 4px 0 12px; vertical-align: -1px; }
   .sbs { display:grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; }
   .phone { text-align:center; } .phone .lab { font-weight:600; margin-bottom:8px; } .phone .lab a { color:var(--acc); font-weight:400; font-size:13px; margin-left:6px; }
   .phone iframe, .phone .empty { width:100%; max-width:340px; aspect-ratio: 9/19; border:10px solid #1c1917; border-radius:36px; background:#fff; }
@@ -38,7 +42,7 @@
 <body>
 <main>
   <h1>Retention Factory</h1>
-  <div class="mut">Describe a change in plain text, Factory's Droid builds it, you approve it, both versions go live on Vercel, and PostHog shows which one keeps users.</div>
+  <div class="mut">Describe a change in plain text, Factory's Droid builds it, you approve it, both onboarding flows go live on Vercel side by side, and PostHog shows which one keeps users.</div>
   <div class="flow">
     <span><b>request</b> you, in plain text</span>→<span><b>build</b> Droid + Vercel preview ⟲ your feedback</span>→<span><b>approve</b> control + test on Vercel</span>→<span><b>measure</b> PostHog</span>→<span><b>evaluate</b> <a href="https://github.com/SaahithV6/retention-factory/blob/main/METRICS.md" style="color:inherit">signals</a></span>
   </div>
@@ -46,11 +50,11 @@
   <p class="mut">Source: <a href="https://github.com/SaahithV6/retention-factory" style="color:var(--acc)">github.com/SaahithV6/retention-factory</a> · every step below is read from <span class="mono">runs/&lt;id&gt;.json</span>.</p>
 </main>
 <script>
+const STEP_NAMES = ['Welcome', 'Create account', 'Pick interests', 'Notifications', 'Step 5', 'Step 6'];
 const LABELS = {
-  activation: ['Activation', 1, '%'], d1Retention: ['D1 retention', 1, '%'], w1Retention: ['W1 retention (primary)', 1, '%'],
-  completionRate: ['Completion rate', 1, '%'], medianTimeToValueSec: ['Time to value', -1, 's'],
-  sessionsPerUser7d: ['Sessions / user (7d)', 1, ''], medianSessionSec: ['Median session', 0, 's'], errorSessionRate: ['Error sessions', -1, '%'],
-  users: ['Users', 0, ''],
+  onboardingCompletion: ['Onboarding completion', 1, '%'], d1Retention: ['D1 retention', 1, '%'], w1Retention: ['W1 retention (primary)', 1, '%'],
+  medianOnboardingSec: ['Time to finish onboarding', -1, 's'], sessionsPerUser7d: ['Sessions / user (7d)', 1, ''],
+  errorSessionRate: ['Error sessions', -1, '%'], users: ['Users', 0, ''],
 };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = (v, unit) => v == null ? '—' : unit === '%' ? (v * 100).toFixed(1) + '%' : unit === 's' ? v.toFixed(0) + 's' : (+v).toFixed(v % 1 ? 2 : 0);
@@ -67,6 +71,15 @@ function metricsTable(m) {
     return `<tr><td>${label}</td><td>${fmt(c, unit)}</td><td>${fmt(t, unit)}</td><td class="${cls}">${delta}</td></tr>`;
   }).join('');
   return `<div class="scroll"><table><tr><th>Signal</th><th>Control</th><th>Test</th><th>Δ</th></tr>${rows}</table></div>`;
+}
+
+function funnel(m) {
+  const c = m.control?.funnel ?? [], t = m.test?.funnel ?? [];
+  if (!c.length && !t.length) return '';
+  const rows = Array.from({ length: Math.max(c.length, t.length) }, (_, i) => `<div class="row"><div>${i + 1}. ${STEP_NAMES[i]}</div><div class="bars">
+    <div class="c" style="width:${(c[i] ?? 0) * 100}%">${fmt(c[i], '%')}</div><div class="t" style="width:${(t[i] ?? 0) * 100}%">${fmt(t[i], '%')}</div></div></div>`).join('');
+  return `<div class="funnel"><b>Onboarding funnel</b> <span class="legend"><i class="c" style="background:#a8a29e"></i>control<i style="background:var(--acc)"></i>test</span>${rows}
+    <div class="row"><div>✓ Completed</div><div class="bars"><div class="c" style="width:${m.control.onboardingCompletion * 100}%">${fmt(m.control.onboardingCompletion, '%')}</div><div class="t" style="width:${m.test.onboardingCompletion * 100}%">${fmt(m.test.onboardingCompletion, '%')}</div></div></div></div>`;
 }
 
 function card(r) {
@@ -91,7 +104,7 @@ function card(r) {
     ${sbs}
     ${links ? `<div class="links">${links}</div>` : ''}
     ${v ? `<p><span class="badge ${cls}">${esc(v.decision)}</span> <span class="mut">${esc(p)}</span></p>` : ''}
-    ${r.result ? metricsTable(r.result.metrics) : ''}
+    ${r.result ? funnel(r.result.metrics) + metricsTable(r.result.metrics) : ''}
     <ol class="log">${log}</ol>
   </div>`;
 }
