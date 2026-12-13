@@ -465,14 +465,16 @@ If the app sends analytics events for this workflow, keep them firing for every 
     await cmds.evaluate(id, ...(live ? [] : ['--local']));
   },
 
-  // Re-walk both deployed versions (e.g. after a manual deploy).
+  // Refresh a test's screenshots from its own commit (the live test port only ever serves the active test).
+  // Builds the branch tip separately, walks it locally, and never changes the test's status.
   async walk(id) {
     const run = load(id);
-    run.status = 'walking flows'; save(run);
-    for (const v of ['control', 'test']) if (run.deployments?.[v]) run.flows = { ...run.flows, [v]: await walk(run, v, run.deployments[v]) };
-    run.status = 'in review';
-    log(run, 'iterate', { screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
-    console.log(Object.entries(run.flows).map(([v, g]) => `${v}: ${g.nodes.length} screens, ${g.edges.length} taps`).join('\n'));
+    useRepo(run.repo);
+    sh('git', ['fetch', '-q', 'origin', run.branch]);
+    const { site } = await buildWeb(buildDir(`origin/${run.branch}`, 'snap'), run, 'test'), local = await serve(site);
+    try { run.flows = { ...run.flows, test: await walk(run, 'test', local.url) }; } finally { local.close(); }
+    save(run);
+    console.log(`test: ${run.flows.test.nodes.length} screens, ${run.flows.test.edges.length} taps`);
   },
 
   // Synthetic engagement for both arms. --local writes runs/<id>.events.jsonl instead of sending to PostHog.
@@ -587,7 +589,7 @@ if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')
 try { await cmds[cmd](...args); }
 catch (e) { // record failures on the run so the dashboard shows them
   const id = args[0];
-  if (id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+  if (cmd !== 'walk' && id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
   Sentry.captureException(e, { tags: { cmd } });
   console.error(e.message); process.exitCode = 1;
 }
