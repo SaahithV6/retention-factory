@@ -165,9 +165,12 @@ class Phone {
 const phones = { home: new Phone($('homePhone')), A: new Phone($('phoneA')), B: new Phone($('phoneB')) };
 
 // ---- flow tree: grows as the walk plays; loops dashed orange, dead ends dashed red ----
-function tree(full, curId) {
+// Grows to the furthest screen reached so far, then stays built; only the highlight moves after that.
+const reached = {};
+function tree(full, curId, key) {
   if (!full?.nodes?.length) return '';
-  const g = { nodes: full.nodes.filter((n) => n.id <= curId), edges: full.edges.filter((e) => e.from <= curId && e.to <= curId) };
+  const upTo = reached[key] = Math.max(reached[key] ?? -1, curId);
+  const g = { nodes: full.nodes.filter((n) => n.id <= upTo), edges: full.edges.filter((e) => e.from <= upTo && e.to <= upTo) };
   const W = 300, BW = 100, BH = 26, RH = 50, pos = {};
   for (const [d, ns] of Map.groupBy(g.nodes, (n) => n.depth)) ns.forEach((n, i) => (pos[n.id] = { x: (W / (ns.length + 1)) * (i + 1), y: 8 + d * RH }));
   const H = 8 + Math.max(...full.nodes.map((n) => n.depth)) * RH + BH + 8;
@@ -198,7 +201,7 @@ function showStep() {
     const i = step % g.nodes.length;
     phones.home.show(routeUrl(b.deployments?.control, g.nodes[i]), g.nodes[i].shot);
     $('homeCaption').innerHTML = caption(g, i);
-    $('homeTree').innerHTML = tree(g, g.nodes[i].id);
+    $('homeTree').innerHTML = tree(g, g.nodes[i].id, `home:${b.repo}:${g.nodes.length}`);
     $('homeLabel').textContent = b.repo ? b.repo.split('/')[1] : 'Current app';
   } else {
     const r = current(); if (!r) return;
@@ -208,7 +211,7 @@ function showStep() {
       if (!g?.nodes?.length) { phones[ph].message(WORKING[r.status] ? `${WORKING[r.status]}…` : r.status === 'failed' ? 'Build failed' : ''); $(cap).innerHTML = ''; $(tr).innerHTML = ''; continue; }
       const i = Math.min(step % len, g.nodes.length - 1);
       phones[ph].show(routeUrl(r.deployments?.[v], g.nodes[i]), g.nodes[i].shot);
-      $(cap).innerHTML = caption(g, i); $(tr).innerHTML = tree(g, g.nodes[i].id);
+      $(cap).innerHTML = caption(g, i); $(tr).innerHTML = tree(g, g.nodes[i].id, `${r.id}:${v}:${g.nodes.length}`);
     }
   }
   document.querySelectorAll('svg.tree g').forEach((el) => (el.onclick = () => { playing = false; syncPlay(); step = Number(el.dataset.i); showStep(); }));
