@@ -6,7 +6,7 @@
   "status": "base",
   "log": [
     {
-      "at": "2026-12-13T20:44:36.466Z",
+      "at": "2026-12-13T20:56:51.658Z",
       "step": "base",
       "screens": 6
     }
@@ -23,7 +23,7 @@
           "title": "Welcome to Demo",
           "path": [],
           "depth": 0,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-0.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-0.png",
           "deadEnd": false
         },
         {
@@ -33,7 +33,7 @@
             "Get started"
           ],
           "depth": 1,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-1.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-1.png",
           "deadEnd": false
         },
         {
@@ -44,7 +44,7 @@
             "Continue"
           ],
           "depth": 2,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-2.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-2.png",
           "deadEnd": false
         },
         {
@@ -56,7 +56,7 @@
             "Continue"
           ],
           "depth": 3,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-3.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-3.png",
           "deadEnd": false
         },
         {
@@ -69,7 +69,7 @@
             "Enable"
           ],
           "depth": 4,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-4.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-4.png",
           "deadEnd": false
         },
         {
@@ -83,7 +83,7 @@
             "Settings"
           ],
           "depth": 5,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-5.png",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797195410129-5.png",
           "deadEnd": false
         }
       ],

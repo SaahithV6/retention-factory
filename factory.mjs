@@ -68,7 +68,10 @@ function expoOnVercel(dir = APP_DIR) {
 // Vercel deploy of the app dir with the variant baked into the Expo web build.
 function deploy(cwd, run, variant) {
   // Control (a main worktree) and test (the branch) land in one Vercel project named after the app.
-  const out = sh('vercel', ['deploy', '--yes', '--project', env.VERCEL_PROJECT || basename(APP_DIR), ...(env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : []),
+  const project = env.VERCEL_PROJECT || basename(APP_DIR), scope = env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : [];
+  try { sh('vercel', ['project', 'inspect', project, ...scope], cwd); }
+  catch { sh('vercel', ['project', 'add', project, ...scope], cwd); } // first deploy of this app
+  const out = sh('vercel', ['deploy', '--yes', '--project', project, ...scope,
     '-b', `EXPO_PUBLIC_VARIANT=${variant}`, '-b', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`,
     '-e', `EXPO_PUBLIC_VARIANT=${variant}`, '-e', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`], cwd);
   unprotect();
