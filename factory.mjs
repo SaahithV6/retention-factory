@@ -173,8 +173,9 @@ async function validate(run) {
   let review;
   try {
     review = lastJson(await droidA(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
-The developer asked for: "${run.change}"
-Check: (1) the diff implements that request; (2) nothing outside the request changed behavior; (3) if origin/main sends onboarding analytics events (onboarding_step_viewed, onboarding_completed), they still fire correctly; if it sends none, mark this check passed with note "not applicable". Do not edit files.
+The developer asked for: "${run.change}"${(() => { const fb = run.log.filter((l) => l.step === 'build' && l.feedback).map((l) => `"${l.feedback}"`);
+  return fb.length ? `\nThen gave this feedback, in order (later feedback overrides earlier wording): ${fb.join(', ')}` : ''; })()}
+Check: (1) the diff implements that request as amended by the feedback; (2) nothing outside the request changed behavior; (3) if origin/main sends onboarding analytics events (onboarding_step_viewed, onboarding_completed), they still fire correctly; if it sends none, mark this check passed with note "not applicable". Do not edit files.
 Reply with only JSON: {"pass": true|false, "checks": [{"name": "...", "pass": true|false, "note": "..."}]}`));
   } catch (e) { review = { pass: false, checks: [{ name: 'Droid review', pass: false, note: e.message.slice(0, 200) }] }; }
   const checks = [events, ...(review.checks ?? [])];
