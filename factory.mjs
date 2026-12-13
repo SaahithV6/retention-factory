@@ -84,11 +84,11 @@ function unprotect(cwd) {
 }
 
 // Walk both deployed versions and attach the screen graphs (screenshots on Blob) to the run.
-async function flows(run) {
+async function flows(run, variants = ['control', 'test']) {
   const { crawl } = await import('./crawl.mjs');
   const { put } = await import('@vercel/blob');
-  run.flows = {};
-  for (const variant of ['control', 'test']) {
+  run.flows ??= {};
+  for (const variant of variants) {
     const url = run.deployments?.[variant];
     if (!url) continue;
     const dir = join(RUNS, `.flows-${run.id}`, variant);
@@ -290,13 +290,26 @@ async function phRows(id) {
 
 // ---------- commands ----------
 const cmds = {
+  // The app as it is today: deploy main (or use a given URL) and walk it. Every run starts from this.
+  async base(url) {
+    const run = { id: 'base', base: true, workflow: 'onboarding', change: '', status: 'walking flows', log: [] };
+    save(run);
+    run.deployments = { control: url || deploy(controlDir(run), run, 'control') };
+    await flows(run, ['control']);
+    run.status = 'base';
+    log(run, 'base', { screens: run.flows.control.nodes.length });
+    console.log(`base: ${run.flows.control.nodes.length} screens at ${run.deployments.control}`);
+  },
+
   // Developer describes the change in plain text; Droid builds it and we return a preview.
   async request(workflow, ...words) {
     const change = words.join(' ');
     need(workflow && change, 'request <workflow> "<what you want, in plain text>"');
     const name = slug(change.split(/\s+/).slice(0, 5).join(' '));
     const id = `${new Date().toISOString().slice(5, 10)}-${name}`;
-    const run = save({ id, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [] });
+    const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null; // control = the walked base, no need to redo it
+    const run = save({ id, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [],
+      ...(base && { deployments: { control: base.deployments.control }, flows: { control: base.flows.control } }) });
     log(run, 'request', { change });
     await cmds.iterate(id);
   },
@@ -325,7 +338,7 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
     v.checks.unshift({ name: 'Expo web build on Vercel', pass: !!url });
     run.deployments = { control: run.deployments?.control ?? deploy(controlDir(run), run, 'control'), test: url };
     run.status = 'walking flows'; save(run);
-    await flows(run);
+    await flows(run, run.flows?.control ? ['test'] : ['control', 'test']);
     run.status = v.pass && url ? 'in review' : 'needs revision'; run.validation = v;
     log(run, 'iterate', { feedback: note || null, previewUrl: url, validation: v.pass && !!url,
       screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });

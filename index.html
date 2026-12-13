@@ -56,16 +56,15 @@
 </head>
 <body>
 <main>
-  <header>
-    <h1>Retention Factory</h1>
-    <span class="mut small">Describe a change → Droid builds it → walk both flows → publish → measure</span>
-  </header>
+  <header><h1>Retention Factory</h1></header>
 
   <div class="card">
-    <textarea id="text" placeholder="Describe the onboarding change, e.g. “Add a progress bar to every onboarding screen and let people skip notifications”"></textarea>
+    <div id="ctx" class="small mut" style="margin-bottom:8px"></div>
+    <textarea id="text"></textarea>
     <div class="row">
       <input id="pass" type="password" placeholder="Passcode" autocomplete="current-password">
-      <button id="send">Build it</button>
+      <button id="send"></button>
+      <button id="publish" class="acc" hidden>Publish</button>
     </div>
     <div id="msg" class="small mut" style="margin-top:6px"></div>
   </div>
@@ -90,11 +89,31 @@ async function send(body) {
   if (res.ok) load();
   return res.ok;
 }
-$('send').onclick = async () => { if (await send({ type: 'request', text: $('text').value })) $('text').value = ''; };
+// One box drives the loop: new change → feedback until it's right → publish.
+let mode = null, fresh = false;
+function setMode(m, r) {
+  if (m === mode && (!r || $('ctx').dataset.id === r.id)) return;
+  mode = m; $('ctx').dataset.id = r?.id ?? '';
+  const busy = m === 'busy';
+  $('text').disabled = busy; $('send').disabled = busy; $('publish').hidden = m !== 'review';
+  $('text').placeholder = m === 'review' ? 'Not quite? Tell Droid what to change' : busy ? 'Droid is working on it…'
+    : 'Describe a change to onboarding, e.g. “Add a progress bar to every screen and let people skip notifications”';
+  $('send').textContent = m === 'review' ? 'Send feedback' : 'Build it';
+  $('ctx').innerHTML = m === 'new' ? 'Start from the current app' : `${m === 'review' ? 'Reviewing' : 'Building'}: “${esc(r.change)}”`
+    + (m === 'review' ? ' · <a id="fresh" style="cursor:pointer">start a different change</a>' : '');
+  if ($('fresh')) $('fresh').onclick = () => { fresh = true; current = null; render(); };
+}
+$('send').onclick = async () => {
+  const text = $('text').value, r = active();
+  if (await send(mode === 'review' ? { type: 'iterate', id: r.id, text } : { type: 'request', text })) { $('text').value = ''; fresh = false; }
+};
+$('publish').onclick = (e) => { e.target.disabled = true; send({ type: 'approve', id: active().id }).finally(() => (e.target.disabled = false)); };
+const active = () => runs.find((x) => x.id === current);
 
 // ---- flow tree: rows by tap depth, loops dashed orange, dead ends dashed red ----
-function tree(g, variant, curId) {
-  if (!g?.nodes?.length) return '';
+function tree(full, variant, curId) {
+  if (!full?.nodes?.length) return '';
+  const g = { nodes: full.nodes.filter((n) => n.id <= curId), edges: full.edges.filter((e) => e.from <= curId && e.to <= curId) };
   const W = 320, BW = 92, BH = 26, RH = 50;
   const rows = Map.groupBy(g.nodes, (n) => n.depth), pos = {};
   for (const [d, ns] of rows) ns.forEach((n, i) => (pos[n.id] = { x: (W / (ns.length + 1)) * (i + 1), y: 14 + d * RH }));
@@ -109,14 +128,15 @@ function tree(g, variant, curId) {
     return `<g class="${n.id === curId ? 'cur' : ''} ${n.deadEnd ? 'dead' : ''}" data-v="${variant}" data-n="${n.id}"><rect x="${p.x - BW / 2}" y="${p.y}" width="${BW}" height="${BH}" rx="7"/>
       <text x="${p.x}" y="${p.y + 16}" text-anchor="middle">${esc(t)}</text><title>${esc(n.title)}</title></g>`; }).join('');
   const loops = g.edges.filter((e) => e.back).length, dead = g.nodes.filter((n) => n.deadEnd).length;
-  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg>
-    <div class="legend">${g.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'} · ${dead} dead end${dead === 1 ? '' : 's'}</div>`;
+  const fullH = 14 + Math.max(...full.nodes.map((n) => n.depth)) * RH + BH + 10; // fixed height so the page doesn't jump
+  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${fullH}">${edges}${nodes}</svg>
+    <div class="legend">${g.nodes.length}/${full.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'} · ${dead} dead end${dead === 1 ? '' : 's'}</div>`;
 }
 
 function phone(r, variant, label) {
   const g = r.flows?.[variant], url = r.deployments?.[variant];
   if (!g?.nodes?.length) return `<div class="phone"><h3>${label}</h3><div class="device"><div class="empty">${
-    r.status === 'failed' ? 'build failed' : NOW[r.status] ? 'Droid is working…' : 'no screens yet'}</div></div></div>`;
+    r.status === 'failed' ? 'build failed' : NOW[r.status] ? 'Droid is building your change…' : r.base ? 'Describe a change above and it appears here' : 'no screens yet'}</div></div></div>`;
   const i = Math.min(step, g.nodes.length - 1), n = g.nodes[i];
   const into = g.edges.find((e) => e.to === n.id && !e.back);
   return `<div class="phone"><h3>${label}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener">open</a>` : ''}</h3>
@@ -148,14 +168,20 @@ function stats(r) {
 }
 
 function render() {
-  const r = runs.find((x) => x.id === current) ?? runs[0];
-  if (!r) { $('run').innerHTML = '<div class="card mut">No experiments yet. Describe a change above.</div>'; $('older').innerHTML = ''; return; }
-  current = r.id;
+  const base = runs.find((x) => x.base), list = runs.filter((x) => !x.base);
+  const r = fresh ? base : list.find((x) => x.id === current) ?? list[0] ?? base;
+  if (!r) { setMode('new'); $('run').innerHTML = '<div class="card mut">Nothing walked yet.</div>'; $('older').innerHTML = ''; return; }
+  current = r.base ? null : r.id;
+  setMode(r.base || r.status === 'published' || r.status === 'failed' ? 'new' : NOW[r.status] ? 'busy' : 'review', r);
+  if (r.base) {
+    $('run').innerHTML = `<div class="card"><div class="mut small">The current app, walked screen by screen</div>
+      <div class="phones" style="margin-top:12px">${phone(r, 'control', 'Current')}${phone(r, 'test', 'Your change')}</div>${controls(r)}</div>`;
+    wire(r); older(list, null); return;
+  }
   const done = new Set(r.log.map((l) => l.step)), now = NOW[r.status] ?? null;
   const steps = STAGES.map(([k, l]) => `<span class="${k === now ? 'now' : done.has(k) ? 'done' : ''}">${done.has(k) && k !== now ? '✓ ' : ''}${l}</span>`).join('');
   const statusCls = r.status === 'failed' || r.status === 'needs revision' ? 'no' : r.status === 'published' ? 'ok' : 'on';
   const checks = r.validation?.checks?.map((c) => `<li>${c.pass ? '✅' : '❌'} ${esc(c.name)}${c.note ? ` <span class="mut">— ${esc(c.note)}</span>` : ''}</li>`).join('');
-  const canAct = r.flows && r.status !== 'published' && !NOW[r.status];
   const err = r.log.filter((l) => l.step === 'error').at(-1);
   $('run').innerHTML = `<div class="card">
     <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="mut small">${esc(r.workflow)} · ${esc(r.id)}</span><span>${r.demo ? '<span class="pill">demo pages, not the real app</span> ' : ''}<span class="pill ${statusCls}">${esc(r.status)}</span></span></div>
@@ -163,21 +189,26 @@ function render() {
     <div class="steps">${steps}</div>
     ${err && r.status === 'failed' ? `<p class="small" style="color:var(--bad)">${esc(err.message)}</p>` : ''}
     <div class="phones">${phone(r, 'control', 'Current')}${phone(r, 'test', 'Your change')}</div>
-    ${r.flows ? `<div class="controls"><button class="ghost" id="prev">◀</button><button class="ghost" id="play">${playing ? 'Pause' : 'Play'}</button><button class="ghost" id="next">▶</button></div>` : ''}
+    ${controls(r)}
     ${checks ? `<details open><summary>Droid's work, validated</summary><ul class="checks">${checks}</ul></details>` : ''}
-    ${canAct ? `<div class="act"><input id="fb" placeholder="Not quite? Tell Droid what to change"><button class="ghost" id="revise">Request changes</button><button class="acc" id="publish">Publish both</button></div>` : ''}
     <details><summary>Run log</summary><ol>${r.log.map((l) => `<li><span class="mut">${new Date(l.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> <b>${esc(l.step)}</b> ${esc(l.summary || l.feedback || l.message || l.decision || l.change || '')}</li>`).join('')}</ol></details>
   </div>${r.status === 'published' ? stats(r) : ''}`;
-  const others = runs.filter((x) => x.id !== r.id);
-  $('older').innerHTML = others.length ? `<div class="mut small" style="margin-bottom:6px">Earlier</div>` + others.map((x) => `<div><a data-id="${esc(x.id)}">${esc(x.change)}</a> <span class="pill">${esc(x.status)}</span></div>`).join('') : '';
-  const max = Math.max(1, ...['control', 'test'].map((v) => r.flows?.[v]?.nodes.length ?? 0));
-  if ($('prev')) { $('prev').onclick = () => { playing = false; step = (step - 1 + max) % max; render(); }; $('next').onclick = () => { playing = false; step = (step + 1) % max; render(); };
+  wire(r); older(list, r.id);
+}
+const steps = (r) => Math.max(1, ...['control', 'test'].map((v) => r?.flows?.[v]?.nodes.length ?? 0));
+const controls = (r) => r.flows ? `<div class="controls"><button class="ghost" id="prev">◀ Back</button><button class="ghost" id="play">${playing ? 'Pause' : 'Autoplay'}</button><button class="ghost" id="next">Step ▶</button></div>` : '';
+function wire(r) {
+  const max = steps(r);
+  if ($('prev')) { $('prev').onclick = () => { playing = false; step = (step - 1 + max) % max; render(); };
+    $('next').onclick = () => { playing = false; step = (step + 1) % max; render(); };
     $('play').onclick = () => { playing = !playing; render(); }; }
-  if ($('revise')) $('revise').onclick = () => send({ type: 'iterate', id: r.id, text: $('fb').value });
-  if ($('publish')) $('publish').onclick = (e) => { e.target.disabled = true; send({ type: 'approve', id: r.id }); };
   document.querySelectorAll('svg.tree g').forEach((g) => (g.onclick = () => { playing = false;
     step = r.flows[g.dataset.v].nodes.findIndex((n) => String(n.id) === g.dataset.n); render(); }));
-  document.querySelectorAll('#older a').forEach((a) => (a.onclick = () => { current = a.dataset.id; step = 0; render(); }));
+}
+function older(list, id) {
+  const others = list.filter((x) => x.id !== id);
+  $('older').innerHTML = others.length ? `<div class="mut small" style="margin-bottom:6px">Earlier changes</div>` + others.map((x) => `<div><a data-id="${esc(x.id)}">${esc(x.change)}</a> <span class="pill">${esc(x.status)}</span></div>`).join('') : '';
+  document.querySelectorAll('#older a').forEach((a) => (a.onclick = () => { fresh = false; current = a.dataset.id; step = 0; render(); }));
 }
 
 async function load() {
@@ -189,11 +220,11 @@ async function load() {
     const ids = await (await fetch('runs/index.json')).json();
     runs = (await Promise.all(ids.map(async (id) => (await fetch(`runs/${id}.json`)).json()))).reverse();
   }
-  if (document.activeElement?.id !== 'fb') render();
+  render();
 }
 setInterval(() => { if (!playing || !runs.length) return;
-  const r = runs.find((x) => x.id === current); const max = Math.max(1, ...['control', 'test'].map((v) => r?.flows?.[v]?.nodes.length ?? 0));
-  step = (step + 1) % max; if (document.activeElement?.id !== 'fb') render(); }, 2200);
+  const r = (!fresh && runs.find((x) => x.id === current)) || runs.filter((x) => !x.base)[0] || runs.find((x) => x.base);
+  step = (step + 1) % steps(r); render(); }, 1800);
 setInterval(load, 5000);
 load();
 </script>

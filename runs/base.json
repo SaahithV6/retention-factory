@@ -1,0 +1,142 @@
+{
+  "id": "base",
+  "base": true,
+  "workflow": "onboarding",
+  "change": "",
+  "status": "base",
+  "log": [
+    {
+      "at": "2026-12-13T20:44:36.466Z",
+      "step": "base",
+      "screens": 6
+    }
+  ],
+  "deployments": {
+    "control": "https://retention-factory.vercel.app/test/onboarding.html"
+  },
+  "flows": {
+    "control": {
+      "url": "https://retention-factory.vercel.app/test/onboarding.html",
+      "nodes": [
+        {
+          "id": 0,
+          "title": "Welcome to Demo",
+          "path": [],
+          "depth": 0,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-0.png",
+          "deadEnd": false
+        },
+        {
+          "id": 1,
+          "title": "Create account",
+          "path": [
+            "Get started"
+          ],
+          "depth": 1,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-1.png",
+          "deadEnd": false
+        },
+        {
+          "id": 2,
+          "title": "Pick interests",
+          "path": [
+            "Get started",
+            "Continue"
+          ],
+          "depth": 2,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-2.png",
+          "deadEnd": false
+        },
+        {
+          "id": 3,
+          "title": "Turn on notifications",
+          "path": [
+            "Get started",
+            "Continue",
+            "Continue"
+          ],
+          "depth": 3,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-3.png",
+          "deadEnd": false
+        },
+        {
+          "id": 4,
+          "title": "Home",
+          "path": [
+            "Get started",
+            "Continue",
+            "Continue",
+            "Enable"
+          ],
+          "depth": 4,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-4.png",
+          "deadEnd": false
+        },
+        {
+          "id": 5,
+          "title": "Settings",
+          "path": [
+            "Get started",
+            "Continue",
+            "Continue",
+            "Enable",
+            "Settings"
+          ],
+          "depth": 5,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797194674874-5.png",
+          "deadEnd": false
+        }
+      ],
+      "edges": [
+        {
+          "from": 0,
+          "to": 1,
+          "label": "Get started",
+          "back": false
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "label": "Continue",
+          "back": false
+        },
+        {
+          "from": 1,
+          "to": 0,
+          "label": "Back",
+          "back": true
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "label": "Continue",
+          "back": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "label": "Enable",
+          "back": false
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "label": "Maybe later",
+          "back": false
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "label": "Settings",
+          "back": false
+        },
+        {
+          "from": 5,
+          "to": 4,
+          "label": "Done",
+          "back": true
+        }
+      ]
+    }
+  }
+}
