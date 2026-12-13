@@ -215,7 +215,7 @@ function tree(full, curId, key) {
     return `<g class="${n.id === curId ? 'cur' : ''} ${n.deadEnd ? 'dead' : ''}" data-i="${full.nodes.indexOf(n)}"><rect x="${p.x - BW / 2}" y="${p.y}" width="${BW}" height="${BH}" rx="8"/>
       <text x="${p.x}" y="${p.y + 16}" text-anchor="middle">${esc(t)}</text><title>${esc(n.title)}</title></g>`; }).join('');
   const loops = g.edges.filter((e) => e.back).length;
-  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg><div class="legend">${g.nodes.length}/${full.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'}</div>`;
+  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg><div class="legend">${g.nodes.length}/${full.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'}${full.stale ? ' · refreshing walk…' : ''}</div>`;
 }
 const caption = (g, i) => { const n = g.nodes[i], into = g.edges.find((e) => e.to === n.id && !e.back);
   return `${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br>${i + 1} / ${g.nodes.length}`; };

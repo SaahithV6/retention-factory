@@ -149,7 +149,7 @@ let dev = null;
 async function devServer(dir, run) {
   if (!dev || dev.dir !== dir) {
     dev?.proc.kill();
-    const proc = spawn('npx', ['expo', 'start', '--web', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore',
+    const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
       env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
     dev = { dir, proc };
   }
@@ -163,8 +163,21 @@ async function devServer(dir, run) {
 async function ship(run, variant, dir) {
   if (variant === 'test' && env.SANDBOX_URL_TEST) {
     await devServer(dir, run);
-    run.flows = { ...run.flows, test: await walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`) };
     run.deployments = { ...run.deployments, test: env.SANDBOX_URL_TEST };
+    // Cached walk: the phones run the new code live right away, so show the last known flow (this test's previous
+    // round, else the base's) and refresh it from a real walk in the background.
+    const cached = run.flows?.test ?? run.flows?.control;
+    if (cached) {
+      run.flows = { ...run.flows, test: { ...cached, stale: true } };
+      const at = run.log.at(-1)?.at;
+      walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`).then((g) => {
+        const latest = load(run.id);
+        if (latest.log.findLast((l) => l.step === 'build')?.at > at) return; // a newer round started; its walk wins
+        latest.flows = { ...latest.flows, test: g }; save(latest);
+      }, (e) => console.error('background walk failed:', e.message));
+      return save(run);
+    }
+    run.flows = { ...run.flows, test: await walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`) };
     return save(run);
   }
   const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
