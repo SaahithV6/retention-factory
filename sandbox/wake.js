@@ -23,7 +23,7 @@ export async function wake() {
   if (running.exitCode === 0) { await sbx.extendTimeout(15 * 60e3).catch(() => {}); return api; }
   Object.assign(env, { SANDBOX_URL_CONTROL: sbx.domain(3000), SANDBOX_URL_TEST: sbx.domain(3001), SANDBOX_URL_API: api }); // phones + screenshots load from here
   await sbx.runCommand({
-    cmd: 'bash', args: ['-lc', 'git fetch -q && git reset -q --hard origin/main; bash sandbox/setup.sh >> /tmp/setup.log 2>&1 && npm install --no-audit --no-fund --silent >> /tmp/setup.log 2>&1 && PATH=$HOME/.local/bin:$PATH node factory.mjs watch >> /tmp/worker.log 2>&1'],
+    cmd: 'bash', args: ['-lc', 'pkill -f "[e]xpo start" || true; git fetch -q && git reset -q --hard origin/main; bash sandbox/setup.sh >> /tmp/setup.log 2>&1 && npm install --no-audit --no-fund --silent >> /tmp/setup.log 2>&1 && PATH=$HOME/.local/bin:$PATH node factory.mjs watch >> /tmp/worker.log 2>&1'],
     detached: true, env, cwd: '/vercel/retention-factory', // where source.git is cloned
   });
   return api;

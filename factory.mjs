@@ -150,7 +150,7 @@ let dev = null;
 async function devServer(dir, run) {
   const sha = sh('git', ['rev-parse', 'HEAD'], dir);
   if (!dev || dev.dir !== dir || dev.sha !== sha) {
-    if (dev) { dev.proc.kill(); await new Promise((ok) => dev.proc.once('exit', ok).once('error', ok)); }
+    if (dev && dev.proc.exitCode === null) { dev.proc.kill(); await new Promise((ok) => dev.proc.once('exit', ok).once('error', ok)); } // don't wait on one that already exited
     const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--clear', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
       env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
     dev = { dir, proc, sha };
