@@ -3,7 +3,7 @@
 import { Sandbox } from '@vercel/sandbox';
 
 const NAME = 'rf-worker2', API_PORT = 3002;
-const SECRETS = ['FACTORY_API_KEY', 'GH_TOKEN', 'VERCEL_SCOPE'];
+const SECRETS = ['FACTORY_API_KEY', 'GH_TOKEN', 'VERCEL_SCOPE', 'SENTRY_DSN', 'POSTHOG_PROJECT_ID', 'POSTHOG_PROJECT_API_KEY', 'POSTHOG_PERSONAL_API_KEY'];
 
 // URL of the worker's API if it's up right now (no resume, no side effects).
 export async function workerUrl() {

@@ -4,6 +4,7 @@
 // as separate deployments tagged with app_variant. PostHog collects engagement
 // from both; `evaluate` scores them on the metrics in METRICS.md.
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
+import { Sentry } from './instrument.mjs'; // first, so it wraps everything below
 import { execFileSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
@@ -522,6 +523,7 @@ If the app sends analytics events for this workflow, keep them firing for every 
         else if (r.type === 'base') await cmds.base(r.repo);
         else await start({ workflow: r.workflow, change: r.change, repo: r.repo });
       } catch (e) {
+        Sentry.captureException(e, { tags: { request: r.type ?? 'request' } });
         console.error('failed:', e.message);
         const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json' && f !== 'base.json').map((f) => load(f.slice(0, -5)))
           .sort((x, y) => x.log[0].at.localeCompare(y.log[0].at)).at(-1)?.id ?? (r.type === 'base' ? 'base' : null);
@@ -566,6 +568,8 @@ try { await cmds[cmd](...args); }
 catch (e) { // record failures on the run so the dashboard shows them
   const id = args[0];
   if (id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+  Sentry.captureException(e, { tags: { cmd } });
   console.error(e.message); process.exitCode = 1;
 }
 await Promise.all(uploads);
+await Sentry.flush(2000);

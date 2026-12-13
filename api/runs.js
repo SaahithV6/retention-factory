@@ -1,7 +1,8 @@
 // Runs come straight from the worker in the Sandbox. If it's asleep, wake it and say so.
 import { workerUrl, wake } from '../sandbox/wake.js';
+import { withSentry } from '../instrument.mjs';
 
-export async function GET() {
+export const GET = withSentry(async () => {
   const api = await workerUrl();
   if (api) {
     try {
@@ -11,5 +12,5 @@ export async function GET() {
   }
   await wake(); // resumes the sandbox and starts the worker; the next poll gets data
   return Response.json({ runs: [], pending: 0, waking: true }, { headers: { 'Cache-Control': 'no-store' } });
-}
+});
 export const config = { maxDuration: 60 };

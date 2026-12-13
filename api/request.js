@@ -2,8 +2,9 @@
 // {type:'request', text} builds a new variant, {type:'iterate', id, text} revises it,
 // {type:'approve', id} publishes, {type:'base', repo} loads a GitHub repo as the starting app.
 import { wake, ready } from '../sandbox/wake.js';
+import { withSentry } from '../instrument.mjs';
 
-export async function POST(req) {
+export const POST = withSentry(async (req) => {
   const { type = 'request', id = '', workflow = 'onboarding', text = '', repo = '' } = await req.json().catch(() => ({}));
   if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) return Response.json({ error: 'repo should be owner/name' }, { status: 400 });
   if (!['request', 'iterate', 'approve', 'base'].includes(type)) return Response.json({ error: 'bad type' }, { status: 400 });
@@ -15,5 +16,5 @@ export async function POST(req) {
   if (!(await ready(api, 20000))) return Response.json({ error: 'worker is starting up (first start installs tools, ~3 min); try again shortly' }, { status: 503 });
   const res = await fetch(`${api}/request`, { method: 'POST', body: JSON.stringify({ type, id: id || undefined, repo: repo || undefined, workflow: String(workflow).slice(0, 40), change }) });
   return Response.json(await res.json(), { status: res.status });
-}
+});
 export const config = { maxDuration: 60 };

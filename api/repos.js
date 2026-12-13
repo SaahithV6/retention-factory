@@ -1,5 +1,6 @@
 // Repo lookup for the dashboard: GitHub search, biased to Expo projects.
-export async function GET(req) {
+import { withSentry } from '../instrument.mjs';
+export const GET = withSentry(async (req) => {
   const q = new URL(req.url).searchParams.get('q')?.trim().slice(0, 80) ?? '';
   if (q.length < 2) return Response.json({ repos: [] });
   // owner/name is taken as-is (private repos aren't searchable; the worker clones with its own GitHub login)
@@ -11,4 +12,4 @@ export async function GET(req) {
   const { items = [] } = await res.json();
   return Response.json({ repos: items.map((r) => ({ name: r.full_name, description: r.description, stars: r.stargazers_count })) },
     { headers: { 'Cache-Control': 's-maxage=300' } });
-}
+});
