@@ -2,3 +2,4 @@
 runs/*.events.jsonl
 runs/.wt-*
 factory.mjs
+runs/

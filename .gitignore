@@ -1,5 +1,8 @@
 .env
+.env*
+.env.local
 node_modules/
 runs/*.events.jsonl
 runs/.wt-*
 .vercel
+test/out/

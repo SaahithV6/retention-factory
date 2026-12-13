@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, appendFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+for (const f of ['.env', '.env.local']) try { process.loadEnvFile(new URL(f, import.meta.url)); } catch {}
 const env = process.env;
 const APP_DIR = resolve(env.APP_DIR || './app');
 const PH_HOST = env.POSTHOG_HOST || 'https://us.posthog.com';
@@ -23,9 +24,13 @@ const load = (id) => JSON.parse(readFileSync(join(RUNS, `${need(id, 'run id')}.j
 const save = (run) => {
   writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n');
   const ids = readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5)).sort();
-  writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // dashboard reads this
+  writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // static fallback for the dashboard
+  if (env.BLOB_READ_WRITE_TOKEN) uploads.add(import('@vercel/blob').then(({ put }) => // live dashboard reads Blob
+    put(`runs/${run.id}/${Date.now()}.json`, JSON.stringify(run), { access: 'public', addRandomSuffix: false, contentType: 'application/json' }))
+    .catch((e) => console.error('blob sync failed:', e.message)));
   return run;
 };
+const uploads = new Set();
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
@@ -64,7 +69,60 @@ function deploy(cwd, run, variant) {
   const out = sh('vercel', ['deploy', '--yes', ...(env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : []),
     '-b', `EXPO_PUBLIC_VARIANT=${variant}`, '-b', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`,
     '-e', `EXPO_PUBLIC_VARIANT=${variant}`, '-e', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`], cwd);
+  unprotect(cwd);
   return out.split('\n').filter((l) => l.startsWith('https://')).pop();
+}
+
+// Variant URLs must open signed out and inside the dashboard's iframes, so turn off Vercel Authentication.
+function unprotect(cwd) {
+  const f = join(cwd, '.vercel', 'project.json');
+  if (!existsSync(f)) return;
+  const { projectId, orgId } = JSON.parse(readFileSync(f, 'utf8'));
+  execFileSync('vercel', ['api', `/v9/projects/${projectId}?teamId=${orgId}`, '-X', 'PATCH', '--input', '-'],
+    { cwd, input: '{"ssoProtection":null}', stdio: ['pipe', 'ignore', 'inherit'] });
+}
+
+// Walk both deployed versions and attach the screen graphs (screenshots on Blob) to the run.
+async function flows(run) {
+  const { crawl } = await import('./crawl.mjs');
+  const { put } = await import('@vercel/blob');
+  run.flows = {};
+  for (const variant of ['control', 'test']) {
+    const url = run.deployments?.[variant];
+    if (!url) continue;
+    const dir = join(RUNS, `.flows-${run.id}`, variant);
+    const g = await crawl(url, dir);
+    const stamp = Date.now();
+    for (const n of g.nodes) n.shot = (await put(`flows/${run.id}/${variant}/${stamp}-${n.shot}`, readFileSync(join(dir, n.shot)),
+      { access: 'public', addRandomSuffix: false, contentType: 'image/png' })).url;
+    run.flows[variant] = g;
+  }
+}
+
+// main checked out next to the branch, for the control deployment.
+function controlDir(run) {
+  const wt = join(RUNS, `.wt-${run.id}`);
+  const appRel = sh('git', ['rev-parse', '--show-prefix']); // APP_DIR relative to repo root
+  sh('git', ['fetch', 'origin', 'main']);
+  if (!existsSync(wt)) sh('git', ['worktree', 'add', '--detach', wt, 'origin/main']);
+  else sh('git', ['checkout', '--detach', 'origin/main'], wt);
+  expoOnVercel(join(wt, appRel));
+  return join(wt, appRel);
+}
+
+// Factory Primitives validation: does the Droid-built artifact do what was asked without breaking measurement?
+function validate(run) {
+  const grep = (word) => { try { return !!sh('git', ['grep', '-l', word, '--', ':!node_modules']); } catch { return false; } };
+  const events = { name: 'PostHog onboarding events still in code', pass: grep('onboarding_step_viewed') && grep('onboarding_completed') };
+  let review;
+  try {
+    review = lastJson(droid(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
+The developer asked for: "${run.change}"
+Check: (1) the diff implements that request; (2) nothing outside the request changed behavior; (3) every onboarding screen still fires onboarding_step_viewed with the right 1-based step and step_name, and onboarding_completed fires at the end. Do not edit files.
+Reply with only JSON: {"pass": true|false, "checks": [{"name": "...", "pass": true|false, "note": "..."}]}`));
+  } catch (e) { review = { pass: false, checks: [{ name: 'Droid review', pass: false, note: e.message.slice(0, 200) }] }; }
+  const checks = [events, ...(review.checks ?? [])];
+  return { pass: checks.every((c) => c.pass), checks };
 }
 
 // ---------- statistics ----------
@@ -248,32 +306,50 @@ const cmds = {
     const exists = sh('git', ['branch', '--list', run.branch]);
     sh('git', ['checkout', ...(exists ? [] : ['-b']), run.branch]);
     expoOnVercel();
-    droid(note
+    run.status = 'building'; log(run, 'build', { feedback: note || null });
+    const summary = droid(note
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
       : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
 Implement it.
 Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed) firing for every step, renumbering steps if you add or remove any. Run lint/typecheck if available.`, 'medium');
     sh('git', ['add', '-A']);
-    sh('git', ['commit', '-m', `${run.name}: ${note || run.hypothesis}`]);
+    sh('git', ['commit', '-m', `${run.name}: ${note || run.change}`]);
     sh('git', ['push', '-u', 'origin', run.branch]);
-    const url = deploy(APP_DIR, run, 'test');
-    run.status = 'in review'; run.previewUrl = url;
-    log(run, 'iterate', { feedback: note || null, previewUrl: url });
+    log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
+    run.status = 'validating'; save(run);
+    const v = validate(run);
+    log(run, 'validate', v);
+    run.status = 'deploying'; save(run);
+    const url = deploy(APP_DIR, run, 'test'); // Vercel runs the Expo web build; a failed build throws here
+    v.checks.unshift({ name: 'Expo web build on Vercel', pass: !!url });
+    run.deployments = { control: run.deployments?.control ?? deploy(controlDir(run), run, 'control'), test: url };
+    run.status = 'walking flows'; save(run);
+    await flows(run);
+    run.status = v.pass && url ? 'in review' : 'needs revision'; run.validation = v;
+    log(run, 'iterate', { feedback: note || null, previewUrl: url, validation: v.pass && !!url,
+      screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
     console.log(`preview: ${url}\nnot right? node factory.mjs iterate ${id} "<feedback>"   happy? node factory.mjs approve ${id}`);
   },
 
-  // Developer signed off: deploy main as control and the branch as test, side by side.
+  // Designer is satisfied: publish both versions and start measuring. Usage stats exist only from here on.
   async approve(id) {
-    const run = load(id), wt = join(RUNS, `.wt-${id}`);
-    const appRel = sh('git', ['rev-parse', '--show-prefix']); // APP_DIR relative to repo root
-    sh('git', ['fetch', 'origin', 'main']);
-    if (!existsSync(wt)) sh('git', ['worktree', 'add', '--detach', wt, 'origin/main']);
-    else sh('git', ['checkout', '--detach', 'origin/main'], wt);
-    expoOnVercel(join(wt, appRel));
-    run.deployments = { control: deploy(join(wt, appRel), run, 'control'), test: deploy(APP_DIR, run, 'test') };
-    run.status = 'live';
-    log(run, 'approve', run.deployments);
-    console.log(JSON.stringify(run.deployments, null, 2));
+    const run = load(id);
+    need(run.deployments?.control && run.deployments?.test, 'both deployments (run iterate first)');
+    run.status = 'published';
+    log(run, 'publish', run.deployments);
+    const live = env.POSTHOG_PROJECT_API_KEY && env.POSTHOG_PERSONAL_API_KEY;
+    await cmds.simulate(id, ...(live ? [] : ['--local']), String(env.SIM_USERS || 2000));
+    await cmds.evaluate(id, ...(live ? [] : ['--local']));
+  },
+
+  // Re-walk both deployed versions (e.g. after a manual deploy).
+  async walk(id) {
+    const run = load(id);
+    run.status = 'walking flows'; save(run);
+    await flows(run);
+    run.status = 'in review';
+    log(run, 'iterate', { screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
+    console.log(Object.entries(run.flows).map(([v, g]) => `${v}: ${g.nodes.length} screens, ${g.edges.length} taps`).join('\n'));
   },
 
   // Synthetic engagement for both arms. --local writes runs/<id>.events.jsonl instead of sending to PostHog.
@@ -302,6 +378,33 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
     for (const k of keys) console.log(k.padEnd(22) + fmt(m.control?.[k]).padStart(10) + fmt(m.test?.[k]).padStart(10));
     (m.control?.funnel ?? []).forEach((_, i) => console.log(`reached step ${i + 1}`.padEnd(22) + fmt(m.control.funnel[i]).padStart(10) + fmt(m.test?.funnel[i]).padStart(10)));
     console.log(`\n${v.decision}` + (v.primary ? ` — ${v.primary.metric} lift ${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : ''));
+  },
+
+  // Worker for the dashboard textbox: pull queued requests from Blob and run them one at a time.
+  async watch() {
+    const { list, del } = await import('@vercel/blob');
+    need(env.BLOB_READ_WRITE_TOKEN, 'BLOB_READ_WRITE_TOKEN (vercel env pull .env.local)');
+    console.log('watching for dashboard requests…');
+    for (;;) {
+      const { blobs } = await list({ prefix: 'requests/' });
+      for (const b of blobs.sort((x, y) => x.pathname.localeCompare(y.pathname))) {
+        const r = await (await fetch(b.url)).json();
+        await del(b.url);
+        console.log(`\n→ ${r.type ?? 'request'} ${r.id ?? r.workflow}: ${r.change ?? ''}`);
+        try {
+          if (r.type === 'iterate') await cmds.iterate(r.id, r.change);
+          else if (r.type === 'approve') await cmds.approve(r.id);
+          else await cmds.request(r.workflow, r.change);
+        } catch (e) {
+          console.error('failed:', e.message);
+          const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').sort().map((f) => f.slice(0, -5))
+            .map(load).sort((x, y) => x.log[0].at.localeCompare(y.log[0].at)).at(-1)?.id;
+          if (id) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+        }
+        await Promise.all(uploads);
+      }
+      await new Promise((ok) => setTimeout(ok, 4000));
+    }
   },
 
   async status() {
@@ -336,4 +439,10 @@ Keep the diff minimal and keep the PostHog onboarding events (onboarding_step_vi
 
 const [cmd, ...args] = process.argv.slice(2);
 if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')}> [args]`); process.exit(1); }
-await cmds[cmd](...args);
+try { await cmds[cmd](...args); }
+catch (e) { // record failures on the run so the dashboard shows them
+  const id = args[0];
+  if (id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+  console.error(e.message); process.exitCode = 1;
+}
+await Promise.all(uploads);

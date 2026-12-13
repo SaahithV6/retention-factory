@@ -5,118 +5,197 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Retention Factory</title>
 <style>
-  :root { --bg:#fafaf9; --card:#fff; --fg:#1c1917; --mut:#78716c; --line:#e7e5e4; --good:#15803d; --bad:#b91c1c; --acc:#ea580c; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0c0a09; --card:#1c1917; --fg:#f5f5f4; --mut:#a8a29e; --line:#292524; --good:#4ade80; --bad:#f87171; --acc:#fb923c; } }
+  :root { --bg:#f7f7f5; --card:#fff; --fg:#18181b; --mut:#71717a; --line:#e4e4e7; --acc:#ea580c; --good:#16a34a; --bad:#dc2626; --frame:#18181b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#09090b; --card:#18181b; --fg:#fafafa; --mut:#a1a1aa; --line:#27272a; --acc:#fb923c; --good:#4ade80; --bad:#f87171; --frame:#3f3f46; } }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 ui-sans-serif, system-ui, sans-serif; }
-  main { max-width: 960px; margin: 0 auto; padding: 32px 16px 64px; }
-  h1 { font-size: 28px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 0; }
-  .mut { color: var(--mut); } .mono { font-family: ui-monospace, monospace; font-size: 13px; }
-  .flow { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin: 20px 0 28px; }
-  .flow span { padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); font-size:13px; }
-  .flow b { color: var(--acc); font-weight: 600; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:20px; }
-  .head { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:baseline; }
-  .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); white-space:nowrap; }
-  .win { color:var(--good); border-color:var(--good); } .lose { color:var(--bad); border-color:var(--bad); }
-  .sim { color:var(--acc); border-color:var(--acc); }
-  table { width:100%; border-collapse:collapse; margin-top:14px; font-variant-numeric: tabular-nums; }
-  th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); }
-  th:first-child, td:first-child { text-align:left; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 16px 64px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin:0; letter-spacing:-0.01em; } .mut { color:var(--mut); } .small { font-size: 13px; }
+  a { color: var(--acc); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:18px; }
+  textarea, input { width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  textarea { min-height: 64px; resize: vertical; }
+  .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; } .row input { flex:1; min-width: 140px; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 16px; background:var(--fg); color:var(--bg); cursor:pointer; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); padding:6px 12px; }
+  button.acc { background:var(--acc); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .pill { display:inline-block; font-size:12px; padding:2px 10px; border-radius:999px; border:1px solid var(--line); color:var(--mut); }
+  .pill.on { border-color:var(--acc); color:var(--acc); } .pill.ok { border-color:var(--good); color:var(--good); } .pill.no { border-color:var(--bad); color:var(--bad); }
+  .quote { font-size: 17px; margin: 4px 0 12px; }
+  .steps { display:flex; gap:4px; flex-wrap:wrap; margin-bottom: 18px; }
+  .steps span { font-size:12px; padding:3px 9px; border-radius:6px; background:var(--bg); color:var(--mut); }
+  .steps span.done { color:var(--fg); } .steps span.now { background:var(--acc); color:#fff; }
+  .phones { display:grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .phone { display:flex; flex-direction:column; align-items:center; min-width:0; }
+  .phone h3 { font-size:13px; font-weight:600; margin:0 0 8px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
+  .device { width:100%; max-width:280px; aspect-ratio: 390/844; border:9px solid var(--frame); border-radius:38px; overflow:hidden; background:#fff; position:relative; }
+  .device img { width:100%; height:100%; object-fit:cover; object-position:top; display:block; }
+  .device .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:#71717a; font-size:13px; background:var(--bg); }
+  .caption { min-height: 40px; font-size:13px; text-align:center; margin-top:8px; }
+  .caption b { color: var(--acc); font-weight: 600; }
+  .controls { display:flex; justify-content:center; align-items:center; gap:8px; margin: 14px 0 4px; }
+  svg.tree { width:100%; max-width:320px; margin-top:6px; overflow:visible; }
+  svg.tree text { font: 10px ui-sans-serif, system-ui, sans-serif; fill: var(--fg); }
+  svg.tree rect { fill: var(--card); stroke: var(--line); } svg.tree g { cursor:pointer; }
+  svg.tree g.cur rect { stroke: var(--acc); stroke-width: 2; } svg.tree g.dead rect { stroke: var(--bad); stroke-dasharray: 3 2; }
+  svg.tree path { fill:none; stroke: var(--mut); stroke-width: 1; } svg.tree path.back { stroke: var(--acc); stroke-dasharray: 4 3; }
+  .legend { font-size: 11px; color: var(--mut); text-align:center; }
+  .checks { list-style:none; padding:0; margin: 6px 0 0; font-size: 13px; } .checks li { margin: 3px 0; }
+  .act { display:flex; gap:8px; flex-wrap:wrap; margin-top: 14px; } .act input { flex:1; min-width:180px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; font-size: 14px; margin-top: 10px; }
+  th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); } th:first-child, td:first-child { text-align:left; }
   td.up { color:var(--good); } td.down { color:var(--bad); }
-  .links a { color: var(--acc); margin-right: 14px; }
-  ol.log { margin:14px 0 0; padding-left:18px; } ol.log li { margin:2px 0; }
-  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 16px; } @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
-  .scroll { overflow-x:auto; }
-  .funnel { margin-top: 16px; } .funnel .row { display:grid; grid-template-columns: 130px 1fr; gap: 10px; align-items:center; margin: 6px 0; font-size: 13px; }
-  .funnel .bars div { height: 14px; border-radius: 4px; margin: 2px 0; color:#fff; font-size: 11px; line-height: 14px; padding-left: 6px; white-space: nowrap; }
-  .funnel .c { background: #a8a29e; } .funnel .t { background: var(--acc); }
-  .legend { font-size: 12px; } .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin: 0 4px 0 12px; vertical-align: -1px; }
-  .sbs { display:grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; }
-  .phone { text-align:center; } .phone .lab { font-weight:600; margin-bottom:8px; } .phone .lab a { color:var(--acc); font-weight:400; font-size:13px; margin-left:6px; }
-  .phone iframe, .phone .empty { width:100%; max-width:340px; aspect-ratio: 9/19; border:10px solid #1c1917; border-radius:36px; background:#fff; }
-  .phone .empty { display:flex; align-items:center; justify-content:center; margin:0 auto; color:#78716c; font-size:13px; padding:20px; background:var(--bg); }
-  @media (max-width: 640px) { .sbs { gap: 8px; } .phone iframe, .phone .empty { border-width:6px; border-radius:22px; } }
+  .bars div { height: 14px; border-radius: 4px; margin: 2px 0; color:#fff; font-size: 11px; line-height: 14px; padding-left: 6px; white-space: nowrap; }
+  .frow { display:grid; grid-template-columns: 120px 1fr; gap:10px; align-items:center; margin:6px 0; font-size:13px; }
+  details { margin-top: 14px; font-size: 13px; } summary { cursor:pointer; color:var(--mut); }
+  .older { font-size: 14px; } .older a { cursor:pointer; }
+  @media (max-width: 600px) { .phones { gap: 10px; } .device { border-width:6px; border-radius:24px; } .frow { grid-template-columns: 90px 1fr; } }
 </style>
 </head>
 <body>
 <main>
-  <h1>Retention Factory</h1>
-  <div class="mut">Describe a change in plain text, Factory's Droid builds it, you approve it, both onboarding flows go live on Vercel side by side, and PostHog shows which one keeps users.</div>
-  <div class="flow">
-    <span><b>request</b> you, in plain text</span>→<span><b>build</b> Droid + Vercel preview ⟲ your feedback</span>→<span><b>approve</b> control + test on Vercel</span>→<span><b>measure</b> PostHog</span>→<span><b>evaluate</b> <a href="https://github.com/SaahithV6/retention-factory/blob/main/METRICS.md" style="color:inherit">signals</a></span>
+  <header>
+    <h1>Retention Factory</h1>
+    <span class="mut small">Describe a change → Droid builds it → walk both flows → publish → measure</span>
+  </header>
+
+  <div class="card">
+    <textarea id="text" placeholder="Describe the onboarding change, e.g. “Add a progress bar to every onboarding screen and let people skip notifications”"></textarea>
+    <div class="row">
+      <input id="pass" type="password" placeholder="Passcode" autocomplete="current-password">
+      <button id="send">Build it</button>
+    </div>
+    <div id="msg" class="small mut" style="margin-top:6px"></div>
   </div>
-  <div id="runs"><p class="mut">Loading experiments…</p></div>
-  <p class="mut">Source: <a href="https://github.com/SaahithV6/retention-factory" style="color:var(--acc)">github.com/SaahithV6/retention-factory</a> · every step below is read from <span class="mono">runs/&lt;id&gt;.json</span>.</p>
+
+  <div id="run"></div>
+  <div id="older" class="older"></div>
+  <p class="mut small">Source: <a href="https://github.com/SaahithV6/retention-factory">github.com/SaahithV6/retention-factory</a> · <a href="https://github.com/SaahithV6/retention-factory/blob/main/METRICS.md">what the signals mean</a></p>
 </main>
 <script>
-const STEP_NAMES = ['Welcome', 'Create account', 'Pick interests', 'Notifications', 'Step 5', 'Step 6'];
-const LABELS = {
-  onboardingCompletion: ['Onboarding completion', 1, '%'], d1Retention: ['D1 retention', 1, '%'], w1Retention: ['W1 retention (primary)', 1, '%'],
-  medianOnboardingSec: ['Time to finish onboarding', -1, 's'], sessionsPerUser7d: ['Sessions / user (7d)', 1, ''],
-  errorSessionRate: ['Error sessions', -1, '%'], users: ['Users', 0, ''],
-};
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const fmt = (v, unit) => v == null ? '—' : unit === '%' ? (v * 100).toFixed(1) + '%' : unit === 's' ? v.toFixed(0) + 's' : (+v).toFixed(v % 1 ? 2 : 0);
-const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const STAGES = [['request', 'Request'], ['build', 'Droid builds'], ['validate', 'Validate'], ['iterate', 'Walk flows'], ['publish', 'Publish'], ['evaluate', 'Usage stats']];
+const NOW = { building: 'build', validating: 'validate', deploying: 'iterate', 'walking flows': 'iterate', requested: 'build' };
+let runs = [], current = null, step = 0, playing = true;
+try { $('pass').value = localStorage.getItem('rf-pass') || ''; } catch {}
 
-function metricsTable(m) {
-  const rows = Object.entries(LABELS).filter(([k]) => m.control?.[k] !== undefined || m.test?.[k] !== undefined).map(([k, [label, dir, unit]]) => {
-    const c = m.control?.[k], t = m.test?.[k];
-    let cls = '', delta = '';
-    if (c != null && t != null && dir) {
-      const d = t - c; cls = d * dir > 0 ? 'up' : d * dir < 0 ? 'down' : '';
-      delta = unit === '%' ? `${d > 0 ? '+' : ''}${(d * 100).toFixed(1)} pt` : `${d > 0 ? '+' : ''}${d.toFixed(unit === 's' ? 0 : 2)}${unit}`;
-    }
-    return `<tr><td>${label}</td><td>${fmt(c, unit)}</td><td>${fmt(t, unit)}</td><td class="${cls}">${delta}</td></tr>`;
+async function send(body) {
+  try { localStorage.setItem('rf-pass', $('pass').value); } catch {}
+  const res = await fetch('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, passcode: $('pass').value }) });
+  const j = await res.json().catch(() => ({}));
+  $('msg').textContent = res.ok ? 'Queued. Droid picks it up in a few seconds.' : (j.error || 'failed');
+  if (res.ok) load();
+  return res.ok;
+}
+$('send').onclick = async () => { if (await send({ type: 'request', text: $('text').value })) $('text').value = ''; };
+
+// ---- flow tree: rows by tap depth, loops dashed orange, dead ends dashed red ----
+function tree(g, variant, curId) {
+  if (!g?.nodes?.length) return '';
+  const W = 320, BW = 92, BH = 26, RH = 50;
+  const rows = Map.groupBy(g.nodes, (n) => n.depth), pos = {};
+  for (const [d, ns] of rows) ns.forEach((n, i) => (pos[n.id] = { x: (W / (ns.length + 1)) * (i + 1), y: 14 + d * RH }));
+  const H = 14 + Math.max(...g.nodes.map((n) => n.depth)) * RH + BH + 10;
+  const edges = g.edges.map((e) => {
+    const a = pos[e.from], b = pos[e.to];
+    if (e.back || b.y <= a.y) { const side = a.x > W / 2 ? 1 : -1, ox = a.x + side * (BW / 2 + 12);
+      return `<path class="back" d="M${a.x + side * BW / 2},${a.y + BH / 2} C${ox + side * 20},${a.y} ${ox + side * 20},${b.y + BH} ${b.x + side * BW / 2},${b.y + BH / 2}"><title>${esc(e.label)} (loop)</title></path>`; }
+    return `<path d="M${a.x},${a.y + BH} C${a.x},${a.y + BH + 14} ${b.x},${b.y - 14} ${b.x},${b.y}"><title>${esc(e.label)}</title></path>`;
   }).join('');
-  return `<div class="scroll"><table><tr><th>Signal</th><th>Control</th><th>Test</th><th>Δ</th></tr>${rows}</table></div>`;
+  const nodes = g.nodes.map((n) => { const p = pos[n.id], t = n.title.length > 15 ? n.title.slice(0, 14) + '…' : n.title;
+    return `<g class="${n.id === curId ? 'cur' : ''} ${n.deadEnd ? 'dead' : ''}" data-v="${variant}" data-n="${n.id}"><rect x="${p.x - BW / 2}" y="${p.y}" width="${BW}" height="${BH}" rx="7"/>
+      <text x="${p.x}" y="${p.y + 16}" text-anchor="middle">${esc(t)}</text><title>${esc(n.title)}</title></g>`; }).join('');
+  const loops = g.edges.filter((e) => e.back).length, dead = g.nodes.filter((n) => n.deadEnd).length;
+  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg>
+    <div class="legend">${g.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'} · ${dead} dead end${dead === 1 ? '' : 's'}</div>`;
 }
 
-function funnel(m) {
-  const c = m.control?.funnel ?? [], t = m.test?.funnel ?? [];
-  if (!c.length && !t.length) return '';
-  const rows = Array.from({ length: Math.max(c.length, t.length) }, (_, i) => `<div class="row"><div>${i + 1}. ${STEP_NAMES[i]}</div><div class="bars">
-    <div class="c" style="width:${(c[i] ?? 0) * 100}%">${fmt(c[i], '%')}</div><div class="t" style="width:${(t[i] ?? 0) * 100}%">${fmt(t[i], '%')}</div></div></div>`).join('');
-  return `<div class="funnel"><b>Onboarding funnel</b> <span class="legend"><i class="c" style="background:#a8a29e"></i>control<i style="background:var(--acc)"></i>test</span>${rows}
-    <div class="row"><div>✓ Completed</div><div class="bars"><div class="c" style="width:${m.control.onboardingCompletion * 100}%">${fmt(m.control.onboardingCompletion, '%')}</div><div class="t" style="width:${m.test.onboardingCompletion * 100}%">${fmt(m.test.onboardingCompletion, '%')}</div></div></div></div>`;
+function phone(r, variant, label) {
+  const g = r.flows?.[variant], url = r.deployments?.[variant];
+  if (!g?.nodes?.length) return `<div class="phone"><h3>${label}</h3><div class="device"><div class="empty">${
+    r.status === 'failed' ? 'build failed' : NOW[r.status] ? 'Droid is working…' : 'no screens yet'}</div></div></div>`;
+  const i = Math.min(step, g.nodes.length - 1), n = g.nodes[i];
+  const into = g.edges.find((e) => e.to === n.id && !e.back);
+  return `<div class="phone"><h3>${label}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener">open</a>` : ''}</h3>
+    <div class="device"><img src="${esc(n.shot)}" alt="${esc(n.title)}"></div>
+    <div class="caption">${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br><span class="mut">${i + 1} / ${g.nodes.length}</span></div>
+    ${tree(g, variant, n.id)}</div>`;
 }
 
-function card(r) {
-  const v = r.result?.verdict, sim = r.log.some((l) => l.step === 'simulate');
-  const cls = !v ? '' : v.decision === 'test better' ? 'win' : v.decision === 'control better' ? 'lose' : '';
-  const p = v?.primary ? ` · ${v.primary.metric === 'w1Retention' ? 'W1' : 'D1'} ${v.primary.lift > 0 ? '+' : ''}${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : '';
-  const phone = (label, url) => `<div class="phone"><div class="lab">${label}${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">open ↗</a>` : ''}</div>${
-    url ? `<iframe src="${esc(url)}" loading="lazy" title="${label}"></iframe>` : '<div class="empty">goes live on approve</div>'}</div>`;
-  const sbs = `<div class="sbs">${phone('Control · current', r.deployments?.control)}${phone('Test · your change', r.deployments?.test || r.previewUrl)}</div>`;
-  const links = [r.previewUrl && `<a href="${esc(r.previewUrl)}">latest preview</a>`,
-    r.deployments?.control && `<a href="${esc(r.deployments.control)}">control (live)</a>`,
-    r.deployments?.test && `<a href="${esc(r.deployments.test)}">test (live)</a>`].filter(Boolean).join('');
-  const log = r.log.map((l) => `<li><span class="mono">${time(l.at)}</span> <b>${esc(l.step)}</b> ${esc(
-    l.step === 'simulate' ? `${l.events} simulated events, ${2 * l.usersPerArm} users` :
-    l.step === 'evaluate' ? `${l.rows} events → ${l.decision}` :
-    l.step === 'iterate' ? (l.feedback ? `revised: “${l.feedback}”` : 'built variant') :
-    l.step === 'approve' ? 'control + test deployed' : l.change || l.decision || '')}</li>`).join('');
-  return `<div class="card">
-    <div class="head"><h2>${esc(r.workflow)} · ${esc(r.name)}</h2>
-      <div>${sim ? '<span class="badge sim">simulated traffic</span> ' : ''}<span class="badge">${esc(r.status)}</span></div></div>
-    <p>“${esc(r.change)}”</p>
-    ${sbs}
-    ${links ? `<div class="links">${links}</div>` : ''}
-    ${v ? `<p><span class="badge ${cls}">${esc(v.decision)}</span> <span class="mut">${esc(p)}</span></p>` : ''}
-    ${r.result ? funnel(r.result.metrics) + metricsTable(r.result.metrics) : ''}
-    <ol class="log">${log}</ol>
-  </div>`;
+function stats(r) {
+  const m = r.result?.metrics, v = r.result?.verdict;
+  if (!m?.control || !m?.test) return '';
+  const pct = (x) => x == null ? '—' : (x * 100).toFixed(1) + '%';
+  const names = ['Welcome', 'Create account', 'Pick interests', 'Notifications', 'Step 5', 'Step 6'];
+  const funnel = (m.control.funnel ?? []).map((_, i) => `<div class="frow"><div>${i + 1}. ${names[i]}</div><div class="bars">
+    <div style="width:${m.control.funnel[i] * 100}%;background:#a1a1aa">${pct(m.control.funnel[i])}</div><div style="width:${(m.test.funnel[i] ?? 0) * 100}%;background:var(--acc)">${pct(m.test.funnel[i])}</div></div></div>`).join('');
+  const rows = [['Onboarding completion', 'onboardingCompletion', 1, pct], ['D1 retention', 'd1Retention', 1, pct], ['W1 retention (primary)', 'w1Retention', 1, pct],
+    ['Time to finish onboarding', 'medianOnboardingSec', -1, (x) => x == null ? '—' : x.toFixed(0) + 's'], ['Sessions / user (7d)', 'sessionsPerUser7d', 1, (x) => x.toFixed(2)],
+    ['Error sessions', 'errorSessionRate', -1, pct], ['Users', 'users', 0, (x) => x]].map(([l, k, dir, f]) => {
+      const c = m.control[k], t = m.test[k], d = t - c, cls = !dir || Math.abs(d) < 1e-9 ? '' : d * dir > 0 ? 'up' : 'down';
+      const delta = !dir ? '' : k.endsWith('Sec') ? `${d > 0 ? '+' : ''}${d.toFixed(0)}s` : k === 'sessionsPerUser7d' ? `${d > 0 ? '+' : ''}${d.toFixed(2)}` : `${d > 0 ? '+' : ''}${(d * 100).toFixed(1)} pt`;
+      return `<tr><td>${l}</td><td>${f(c)}</td><td>${f(t)}</td><td class="${cls}">${delta}</td></tr>`; }).join('');
+  const cls = v.decision === 'test better' ? 'ok' : v.decision === 'control better' ? 'no' : '';
+  const sim = r.log.some((l) => l.step === 'simulate');
+  return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>Usage after publish</b>
+    <span>${sim ? '<span class="pill on">simulated users</span> ' : ''}<span class="pill ${cls}">${esc(v.decision)}</span></span></div>
+    ${v.primary ? `<div class="mut small">${v.primary.metric === 'w1Retention' ? 'W1' : 'D1'} retention ${v.primary.lift > 0 ? '+' : ''}${(v.primary.lift * 100).toFixed(1)}% · p=${v.primary.pValue.toFixed(4)}</div>` : ''}
+    <div style="margin-top:12px"><b class="small">Onboarding funnel</b> <span class="small mut">grey = current · orange = your change</span>${funnel}</div>
+    <table><tr><th>Signal</th><th>Current</th><th>Your change</th><th>Δ</th></tr>${rows}</table></div>`;
 }
 
-(async () => {
-  const el = document.getElementById('runs');
+function render() {
+  const r = runs.find((x) => x.id === current) ?? runs[0];
+  if (!r) { $('run').innerHTML = '<div class="card mut">No experiments yet. Describe a change above.</div>'; $('older').innerHTML = ''; return; }
+  current = r.id;
+  const done = new Set(r.log.map((l) => l.step)), now = NOW[r.status] ?? null;
+  const steps = STAGES.map(([k, l]) => `<span class="${k === now ? 'now' : done.has(k) ? 'done' : ''}">${done.has(k) && k !== now ? '✓ ' : ''}${l}</span>`).join('');
+  const statusCls = r.status === 'failed' || r.status === 'needs revision' ? 'no' : r.status === 'published' ? 'ok' : 'on';
+  const checks = r.validation?.checks?.map((c) => `<li>${c.pass ? '✅' : '❌'} ${esc(c.name)}${c.note ? ` <span class="mut">— ${esc(c.note)}</span>` : ''}</li>`).join('');
+  const canAct = r.flows && r.status !== 'published' && !NOW[r.status];
+  const err = r.log.filter((l) => l.step === 'error').at(-1);
+  $('run').innerHTML = `<div class="card">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="mut small">${esc(r.workflow)} · ${esc(r.id)}</span><span>${r.demo ? '<span class="pill">demo pages, not the real app</span> ' : ''}<span class="pill ${statusCls}">${esc(r.status)}</span></span></div>
+    <div class="quote">“${esc(r.change)}”</div>
+    <div class="steps">${steps}</div>
+    ${err && r.status === 'failed' ? `<p class="small" style="color:var(--bad)">${esc(err.message)}</p>` : ''}
+    <div class="phones">${phone(r, 'control', 'Current')}${phone(r, 'test', 'Your change')}</div>
+    ${r.flows ? `<div class="controls"><button class="ghost" id="prev">◀</button><button class="ghost" id="play">${playing ? 'Pause' : 'Play'}</button><button class="ghost" id="next">▶</button></div>` : ''}
+    ${checks ? `<details open><summary>Droid's work, validated</summary><ul class="checks">${checks}</ul></details>` : ''}
+    ${canAct ? `<div class="act"><input id="fb" placeholder="Not quite? Tell Droid what to change"><button class="ghost" id="revise">Request changes</button><button class="acc" id="publish">Publish both</button></div>` : ''}
+    <details><summary>Run log</summary><ol>${r.log.map((l) => `<li><span class="mut">${new Date(l.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> <b>${esc(l.step)}</b> ${esc(l.summary || l.feedback || l.message || l.decision || l.change || '')}</li>`).join('')}</ol></details>
+  </div>${r.status === 'published' ? stats(r) : ''}`;
+  const others = runs.filter((x) => x.id !== r.id);
+  $('older').innerHTML = others.length ? `<div class="mut small" style="margin-bottom:6px">Earlier</div>` + others.map((x) => `<div><a data-id="${esc(x.id)}">${esc(x.change)}</a> <span class="pill">${esc(x.status)}</span></div>`).join('') : '';
+  const max = Math.max(1, ...['control', 'test'].map((v) => r.flows?.[v]?.nodes.length ?? 0));
+  if ($('prev')) { $('prev').onclick = () => { playing = false; step = (step - 1 + max) % max; render(); }; $('next').onclick = () => { playing = false; step = (step + 1) % max; render(); };
+    $('play').onclick = () => { playing = !playing; render(); }; }
+  if ($('revise')) $('revise').onclick = () => send({ type: 'iterate', id: r.id, text: $('fb').value });
+  if ($('publish')) $('publish').onclick = (e) => { e.target.disabled = true; send({ type: 'approve', id: r.id }); };
+  document.querySelectorAll('svg.tree g').forEach((g) => (g.onclick = () => { playing = false;
+    step = r.flows[g.dataset.v].nodes.findIndex((n) => String(n.id) === g.dataset.n); render(); }));
+  document.querySelectorAll('#older a').forEach((a) => (a.onclick = () => { current = a.dataset.id; step = 0; render(); }));
+}
+
+async function load() {
   try {
-    const ids = await (await fetch('runs/index.json', { cache: 'no-store' })).json();
-    const runs = await Promise.all(ids.reverse().map(async (id) => (await fetch(`runs/${id}.json`, { cache: 'no-store' })).json()));
-    el.innerHTML = runs.length ? runs.map(card).join('') : '<p class="mut">No experiments yet.</p>';
-  } catch (e) { el.innerHTML = `<p class="mut">Couldn't load runs: ${esc(e.message)}</p>`; }
-})();
+    const res = await fetch('/api/runs', { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    runs = (await res.json()).runs;
+  } catch { // static fallback (local preview)
+    const ids = await (await fetch('runs/index.json')).json();
+    runs = (await Promise.all(ids.map(async (id) => (await fetch(`runs/${id}.json`)).json()))).reverse();
+  }
+  if (document.activeElement?.id !== 'fb') render();
+}
+setInterval(() => { if (!playing || !runs.length) return;
+  const r = runs.find((x) => x.id === current); const max = Math.max(1, ...['control', 'test'].map((v) => r?.flows?.[v]?.nodes.length ?? 0));
+  step = (step + 1) % max; if (document.activeElement?.id !== 'fb') render(); }, 2200);
+setInterval(load, 5000);
+load();
 </script>
 </body>
 </html>

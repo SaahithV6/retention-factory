@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Crawler fixture: a tiny hash-routed onboarding flow with a back link and a settings loop. -->
+<meta name="viewport" content="width=device-width">
+<style>body{font:16px system-ui;margin:0;padding:40px 24px}button,a{display:block;margin:12px 0;padding:12px;font:inherit}</style>
+<div id="app"></div>
+<script>
+const screens = {
+  '': () => `<h1>Welcome to Demo</h1><p>Plan your week in minutes.</p><button onclick="go('account')">Get started</button>`,
+  account: () => `<h1>Create account</h1><input type="email" placeholder="Email"><button onclick="go('interests')">Continue</button><a href="#">Back</a>`,
+  interests: () => `<h1>Pick interests</h1><button role="checkbox">Fitness</button><button onclick="go('notify')">Continue</button>`,
+  notify: () => `<h1>Turn on notifications</h1><button onclick="go('home')">Enable</button><button onclick="go('home')">Maybe later</button>`,
+  home: () => `<h1>Home</h1><p>Your week</p><button onclick="go('settings')">Settings</button>`,
+  settings: () => `<h1>Settings</h1><button onclick="go('home')">Done</button>`,
+};
+const go = (s) => (location.hash = s);
+const render = () => (document.getElementById('app').innerHTML = (screens[location.hash.slice(1)] || screens[''])());
+addEventListener('hashchange', render); render();
+</script>
