@@ -33,9 +33,11 @@ Needs `droid` (Factory CLI, BYOK via Vercel AI Gateway), `gh`, and a git checkou
 
 ## Contract with the app
 
-The app (Next.js on Vercel) must:
+The app is Expo (React Native) in `app/`, web build on Vercel (Root Directory `app`, build `npx expo export -p web`, output `dist`). It must:
 
-- Initialize `posthog-js` with `person_profiles: 'always'` so anonymous users get a person and their returns are counted.
-- Read experiment flags through PostHog (`posthog.getFeatureFlag(flag)` or `useFeatureFlagVariantKey(flag)`). That call emits `$feature_flag_called`, which is how exposure is counted.
-- Capture events for real activity (autocapture + `$pageview` is enough). Any non-flag event after `RETURN_AFTER_SEC` counts as a return.
-- Keep each workflow in a findable place in the code (e.g. `app/onboarding/`), so `propose onboarding` has something to read.
+- Use `posthog-react-native` (`PostHogProvider`) with `person_profiles: 'always'` so anonymous users are counted.
+- Read experiment flags through PostHog (`useFeatureFlag(flag)` / `posthog.getFeatureFlag(flag)`). That emits `$feature_flag_called`, which is how exposure is counted, on web, iOS and Android alike.
+- Capture events for real activity (`captureAppLifecycleEvents` + screen events + key actions). Any non-flag event after `RETURN_AFTER_SEC` counts as a return.
+- Keep each workflow in its own folder (e.g. `app/app/onboarding/`), so `propose onboarding` has something to read.
+
+Variants live behind flags, so one native build carries both arms; PostHog switches them remotely. Web redeploys on merge; native picks up promoted code via EAS Update or the next build.

@@ -93,7 +93,7 @@ Reply with only JSON: {"flag": "kebab-case-name", "hypothesis": "...", "change":
     droid(`Implement this A/B test variant behind the PostHog feature flag "${run.flag}".
 Variant "test": ${run.change}
 Variant "control" (and flag missing/loading) must behave exactly as today.
-Use the app's existing PostHog client (posthog.getFeatureFlag / useFeatureFlagVariantKey). Keep the diff minimal. Run the build/lint if available.`, 'medium');
+Use the app's existing posthog-react-native client (useFeatureFlag / posthog.getFeatureFlag). Keep the diff minimal. Run the build/lint if available.`, 'medium');
     sh('git', ['add', '-A']);
     sh('git', ['commit', '-m', `exp(${run.flag}): ${run.hypothesis}`]);
     sh('git', ['push', '-u', 'origin', branch, '--force-with-lease']);
