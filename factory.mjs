@@ -1,33 +1,29 @@
 #!/usr/bin/env node
-// Retention factory: Droid proposes + builds a flagged variant, PostHog splits
-// traffic and measures who comes back, the winner gets promoted by Droid.
+// Split-test factory. Droid iterates on a UI idea until the developer approves
+// it, then both versions (control = main, test = the branch) go live on Vercel
+// as separate deployments tagged with app_variant. PostHog collects engagement
+// from both; `evaluate` scores them on the metrics in METRICS.md.
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, appendFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 const env = process.env;
-const APP_DIR = env.APP_DIR;
+const APP_DIR = resolve(env.APP_DIR || './app');
 const PH_HOST = env.POSTHOG_HOST || 'https://us.posthog.com';
-const PH_PROJECT = env.POSTHOG_PROJECT_ID;
-const PH_KEY = env.POSTHOG_PERSONAL_API_KEY;
-const RETURN_AFTER_SEC = Number(env.RETURN_AFTER_SEC || 86400); // demo: 600
-const MIN_USERS = Number(env.MIN_USERS || 30); // per arm before we call it
+const PH_INGEST = env.POSTHOG_INGEST_HOST || 'https://us.i.posthog.com';
 const RUNS = new URL('./runs/', import.meta.url).pathname;
+const DAY = 86400e3;
 mkdirSync(RUNS, { recursive: true });
 
 const sh = (cmd, args, cwd = APP_DIR) =>
   execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 const need = (v, name) => { if (!v) throw new Error(`set ${name}`); return v; };
-const load = (id) => JSON.parse(readFileSync(join(RUNS, `${id}.json`), 'utf8'));
+const load = (id) => JSON.parse(readFileSync(join(RUNS, `${need(id, 'run id')}.json`), 'utf8'));
 const save = (run) => { writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n'); return run; };
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-
-function droid(prompt, auto) {
-  const args = ['exec', '--cwd', need(APP_DIR, 'APP_DIR'), ...(auto ? ['--auto', auto] : []), prompt];
-  return sh('droid', args);
-}
+const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
 
 // Last top-level {...} block in Droid's text output.
 function lastJson(text) {
@@ -50,17 +46,15 @@ function findClose(t, start) {
   return -1;
 }
 
-async function posthog(path, body) {
-  const res = await fetch(`${PH_HOST}/api/projects/${need(PH_PROJECT, 'POSTHOG_PROJECT_ID')}/${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${need(PH_KEY, 'POSTHOG_PERSONAL_API_KEY')}`, 'Content-Type': 'application/json' },
-    body: body && JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`PostHog ${path} ${res.status}: ${await res.text()}`);
-  return res.json();
+// Vercel deploy of the app dir with the variant baked into the Expo web build.
+function deploy(cwd, run, variant) {
+  const out = sh('vercel', ['deploy', '--yes', ...(env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : []),
+    '-b', `EXPO_PUBLIC_VARIANT=${variant}`, '-b', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`,
+    '-e', `EXPO_PUBLIC_VARIANT=${variant}`, '-e', `EXPO_PUBLIC_EXPERIMENT_ID=${run.id}`], cwd);
+  return out.split('\n').filter((l) => l.startsWith('https://')).pop();
 }
 
-// Two-proportion z-test, two-sided.
+// ---------- statistics ----------
 export function ztest(n1, k1, n2, k2) {
   const p1 = k1 / n1, p2 = k2 / n2, p = (k1 + k2) / (n1 + n2);
   const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
@@ -72,109 +66,252 @@ function phi(x) { // standard normal CDF (Abramowitz-Stegun 7.1.26)
   const erf = 1 - t * Math.exp(-x * x / 2) * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
   return 0.5 * (1 + erf);
 }
+const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
+// ---------- metrics (definitions in METRICS.md) ----------
+// rows: {event, user, ts (ms), variant, session}
+export function metrics(rows, now = Date.now()) {
+  const users = new Map();
+  for (const r of rows) {
+    let u = users.get(r.user);
+    if (!u) users.set(r.user, (u = { variant: r.variant, ev: [] }));
+    u.ev.push(r);
+  }
+  const arms = {};
+  for (const u of users.values()) {
+    u.ev.sort((a, b) => a.ts - b.ts);
+    const t0 = u.ev[0].ts, s0 = u.ev[0].session;
+    const a = (arms[u.variant] ??= { users: 0, activated: 0, d1Eligible: 0, d1: 0, w1Eligible: 0, w1: 0,
+      started: 0, completed: 0, ttv: [], sessions7: [], sessionLen: [], sessions: 0, errorSessions: 0 });
+    a.users++;
+    const day = (r) => Math.floor((r.ts - t0) / DAY);
+    const firstDone = u.ev.find((r) => r.event === 'workflow_completed');
+    if (u.ev.some((r) => r.event === 'workflow_completed' && r.session === s0)) a.activated++;
+    if (firstDone) a.ttv.push(firstDone.ts - t0);
+    if (now - t0 >= 2 * DAY) { a.d1Eligible++; if (u.ev.some((r) => day(r) === 1)) a.d1++; }
+    if (now - t0 >= 8 * DAY) { a.w1Eligible++; if (u.ev.some((r) => day(r) >= 1 && day(r) <= 7)) a.w1++; }
+    a.started += u.ev.filter((r) => r.event === 'workflow_started').length;
+    a.completed += u.ev.filter((r) => r.event === 'workflow_completed').length;
+    const bySession = Map.groupBy(u.ev, (r) => r.session);
+    a.sessions7.push([...bySession.values()].filter((s) => day(s[0]) <= 6).length);
+    for (const s of bySession.values()) {
+      a.sessions++;
+      a.sessionLen.push(s.at(-1).ts - s[0].ts);
+      if (s.some((r) => r.event === '$exception')) a.errorSessions++;
+    }
+  }
+  const out = {};
+  for (const [v, a] of Object.entries(arms)) {
+    out[v] = {
+      users: a.users,
+      activation: a.activated / a.users,
+      d1Retention: a.d1Eligible ? a.d1 / a.d1Eligible : null,
+      w1Retention: a.w1Eligible ? a.w1 / a.w1Eligible : null,
+      completionRate: a.started ? a.completed / a.started : null,
+      medianTimeToValueSec: median(a.ttv) / 1e3,
+      sessionsPerUser7d: a.sessions7.reduce((x, y) => x + y, 0) / a.users,
+      medianSessionSec: median(a.sessionLen) / 1e3,
+      errorSessionRate: a.errorSessions / a.sessions,
+      _counts: { activated: a.activated, d1: [a.d1, a.d1Eligible], w1: [a.w1, a.w1Eligible] },
+    };
+  }
+  return out;
+}
+
+// Primary = W1 retention (D1 if no cohort is 8 days old yet); guardrails must not regress.
+export function verdict(m, minUsers = 30) {
+  const c = m.control, t = m.test;
+  if (!c || !t) return { decision: 'need both arms' };
+  const [key, ck, tk] = c._counts.w1[1] >= minUsers && t._counts.w1[1] >= minUsers
+    ? ['w1Retention', c._counts.w1, t._counts.w1] : ['d1Retention', c._counts.d1, t._counts.d1];
+  if (ck[1] < minUsers || tk[1] < minUsers) return { decision: 'collecting', primary: key };
+  const primary = { metric: key, ...ztest(ck[1], ck[0], tk[1], tk[0]) };
+  const activation = ztest(c.users, c._counts.activated, t.users, t._counts.activated);
+  const guardrails = {
+    errorSessionRate: t.errorSessionRate <= c.errorSessionRate * 1.1 + 0.005,
+    completionRate: (t.completionRate ?? 0) >= (c.completionRate ?? 0) - 0.02,
+  };
+  const ok = Object.values(guardrails).every(Boolean);
+  const decision = primary.pValue >= 0.05 ? 'inconclusive'
+    : primary.lift > 0 ? (ok ? 'test better' : 'test retains more but trips a guardrail') : 'control better';
+  return { decision, primary, activation, guardrails };
+}
+
+// ---------- simulation ----------
+// Synthetic users with a simple engagement model. Every event carries simulated: true.
+const SIM_DEFAULT = {
+  control: { complete: 0.55, ret1: 0.30, ret7: 0.12, error: 0.03 },
+  test: { complete: 0.65, ret1: 0.36, ret7: 0.16, error: 0.03 },
+};
+function rng(seed) { // mulberry32
+  return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+export function simulate(run, usersPerArm = 300, now = Date.now(), seed = 1) {
+  const rand = rng(seed), events = [], p = run.sim ?? SIM_DEFAULT;
+  const platforms = ['web', 'ios', 'android'];
+  for (const variant of ['control', 'test']) {
+    const m = p[variant];
+    for (let n = 0; n < usersPerArm; n++) {
+      const user = `sim-${run.id}-${variant}-${n}`, platform = platforms[Math.floor(rand() * 3)];
+      const t0 = now - rand() * 14 * DAY; // first open somewhere in the last two weeks
+      let s = 0;
+      const session = (start) => {
+        const sid = `${user}-s${s++}`;
+        let ts = start;
+        const ev = (event, props = {}) => events.push({ event, user, ts: (ts += 2e3 + rand() * 20e3), variant, session: sid, platform, props });
+        ev('app_opened');
+        ev('$screen', { $screen_name: run.workflow });
+        ev('workflow_started', { workflow: run.workflow });
+        if (rand() < m.complete) { ts += 15e3 + rand() * 90e3; ev('workflow_completed', { workflow: run.workflow }); }
+        else ev('workflow_abandoned', { workflow: run.workflow, step: 1 + Math.floor(rand() * 3) });
+        if (rand() < m.error) ev('$exception', { $exception_message: 'simulated error' });
+      };
+      session(t0);
+      for (let d = 1; d <= 13; d++) {
+        const pd = d === 1 ? m.ret1 : m.ret1 * (m.ret7 / m.ret1) ** ((d - 1) / 6); // decays to ret7 by day 7
+        const start = t0 + d * DAY + rand() * 12 * 3600e3;
+        if (start < now && rand() < pd) session(start);
+      }
+    }
+  }
+  return events.filter((e) => e.ts < now);
+}
+
+// ---------- PostHog ----------
+async function phQuery(query) {
+  const project = need(env.POSTHOG_PROJECT_ID, 'POSTHOG_PROJECT_ID');
+  const res = await fetch(`${PH_HOST}/api/projects/${project}/query/`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${need(env.POSTHOG_PERSONAL_API_KEY, 'POSTHOG_PERSONAL_API_KEY')}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: { kind: 'HogQLQuery', query } }),
+  });
+  if (!res.ok) throw new Error(`PostHog query ${res.status}: ${await res.text()}`);
+  return (await res.json()).results;
+}
+async function phCapture(events) {
+  const api_key = need(env.POSTHOG_PROJECT_API_KEY, 'POSTHOG_PROJECT_API_KEY');
+  for (let i = 0; i < events.length; i += 500) {
+    const batch = events.slice(i, i + 500).map((e) => ({
+      event: e.event, distinct_id: e.user, timestamp: new Date(e.ts).toISOString(),
+      properties: { ...e.props, app_variant: e.variant, experiment_id: e.user.split('-').slice(1, -2).join('-'),
+        $session_id: e.session, platform: e.platform, simulated: true },
+    }));
+    const res = await fetch(`${PH_INGEST}/batch/`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key, historical_migration: true, batch }) });
+    if (!res.ok) throw new Error(`PostHog batch ${res.status}: ${await res.text()}`);
+  }
+}
+async function phRows(id) {
+  const rows = [];
+  for (let offset = 0; ; offset += 10000) {
+    const page = await phQuery(`SELECT event, distinct_id, toUnixTimestamp(timestamp), properties.app_variant, properties.$session_id
+      FROM events WHERE properties.experiment_id = '${slug(id)}' AND timestamp > now() - INTERVAL 30 DAY
+      ORDER BY timestamp LIMIT 10000 OFFSET ${offset}`);
+    rows.push(...page.map(([event, user, ts, variant, session]) => ({ event, user, ts: ts * 1e3, variant, session })));
+    if (page.length < 10000) return rows;
+  }
+}
+
+// ---------- commands ----------
 const cmds = {
-  // Droid reads the app and picks one retention hypothesis for a workflow.
+  // Droid reads the app and proposes one engagement idea for a workflow.
   async propose(workflow) {
     need(workflow, 'workflow, e.g. "onboarding"');
-    const out = droid(`You are optimizing this app for user retention. Read the code for the "${workflow}" workflow.
-Propose ONE small, testable change likely to make users come back. Do not edit files.
-Reply with only JSON: {"flag": "kebab-case-name", "hypothesis": "...", "change": "exact UI/behavior change for the test variant", "files": ["..."]}`);
-    const p = lastJson(out);
-    const id = `${new Date().toISOString().slice(0, 10)}-${slug(p.flag)}`;
-    const run = save({ id, workflow, flag: `exp-${slug(p.flag)}`, ...p, status: 'proposed', log: [] });
-    console.log(JSON.stringify(log(run, 'propose', { hypothesis: p.hypothesis }), null, 2));
+    const p = lastJson(droid(`Read the code for the "${workflow}" workflow of this app. Propose ONE interface change likely to
+improve engagement and retention. Do not edit files.
+Reply with only JSON: {"name": "kebab-case-name", "hypothesis": "...", "change": "exact UI/behavior change", "files": ["..."]}`));
+    const id = `${new Date().toISOString().slice(5, 10)}-${slug(p.name)}`;
+    const run = save({ id, workflow, branch: `exp/${id}`, ...p, status: 'proposed', sim: SIM_DEFAULT, log: [] });
+    log(run, 'propose', { hypothesis: p.hypothesis });
+    console.log(`${id}\n${p.hypothesis}\n→ ${p.change}`);
   },
 
-  // Droid builds the variant behind the PostHog flag, we open a PR.
-  async implement(id) {
-    const run = load(id), branch = `exp/${run.flag}`;
-    sh('git', ['checkout', '-B', branch]);
-    droid(`Implement this A/B test variant behind the PostHog feature flag "${run.flag}".
-Variant "test": ${run.change}
-Variant "control" (and flag missing/loading) must behave exactly as today.
-Use the app's existing posthog-react-native client (useFeatureFlag / posthog.getFeatureFlag). Keep the diff minimal. Run the build/lint if available.`, 'medium');
+  // Droid builds (or revises, given feedback) the variant on its branch; prints a preview URL to review.
+  async iterate(id, ...feedback) {
+    const run = load(id), note = feedback.join(' ');
+    const exists = sh('git', ['branch', '--list', run.branch]);
+    sh('git', ['checkout', ...(exists ? [] : ['-b']), run.branch]);
+    droid(note
+      ? `Revise the "${run.name}" change on this branch based on developer feedback: ${note}`
+      : `Implement this interface change for the "${run.workflow}" workflow: ${run.change}
+Keep the diff minimal and keep existing PostHog events (workflow_started/completed/abandoned) firing. Run lint/typecheck if available.`, 'medium');
     sh('git', ['add', '-A']);
-    sh('git', ['commit', '-m', `exp(${run.flag}): ${run.hypothesis}`]);
-    sh('git', ['push', '-u', 'origin', branch, '--force-with-lease']);
-    run.pr = sh('gh', ['pr', 'create', '--fill', '--head', branch, '--body',
-      `**Hypothesis:** ${run.hypothesis}\n\n**Test variant:** ${run.change}\n\nGated by PostHog flag \`${run.flag}\`; control is unchanged. Opened by retention-factory.`]);
-    run.status = 'implemented';
-    log(run, 'implement', { pr: run.pr });
-    console.log(run.pr);
+    sh('git', ['commit', '-m', `${run.name}: ${note || run.hypothesis}`]);
+    sh('git', ['push', '-u', 'origin', run.branch]);
+    const url = deploy(APP_DIR, run, 'test');
+    run.status = 'in review'; run.previewUrl = url;
+    log(run, 'iterate', { feedback: note || null, previewUrl: url });
+    console.log(`preview: ${url}\nnot right? node factory.mjs iterate ${id} "<feedback>"   happy? node factory.mjs approve ${id}`);
   },
 
-  // PostHog experiment = flag with a 50/50 split + start date. Run after the PR is merged and deployed.
-  async launch(id) {
+  // Developer signed off: deploy main as control and the branch as test, side by side.
+  async approve(id) {
+    const run = load(id), wt = join(RUNS, `.wt-${id}`);
+    const appRel = sh('git', ['rev-parse', '--show-prefix']); // APP_DIR relative to repo root
+    if (!existsSync(wt)) sh('git', ['worktree', 'add', wt, 'origin/main']);
+    else sh('git', ['checkout', '--detach', 'origin/main'], wt);
+    run.deployments = { control: deploy(join(wt, appRel), run, 'control'), test: deploy(APP_DIR, run, 'test') };
+    run.status = 'live';
+    log(run, 'approve', run.deployments);
+    console.log(JSON.stringify(run.deployments, null, 2));
+  },
+
+  // Synthetic engagement for both arms. --local writes runs/<id>.events.jsonl instead of sending to PostHog.
+  async simulate(id, ...rest) {
+    const run = load(id), local = rest.includes('--local');
+    const n = Number(rest.find((a) => /^\d+$/.test(a)) || 300);
+    const events = simulate(run, n, Date.now(), Date.now() & 0xffff);
+    if (local) writeFileSync(join(RUNS, `${id}.events.jsonl`), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    else await phCapture(events);
+    log(run, 'simulate', { usersPerArm: n, events: events.length, to: local ? 'local' : 'posthog', model: run.sim });
+    console.log(`${events.length} simulated events for ${2 * n} users → ${local ? 'local' : 'PostHog'}`);
+  },
+
+  // Score both arms. --local reads the simulated jsonl; otherwise pulls from PostHog.
+  async evaluate(id, flag) {
     const run = load(id);
-    const exp = await posthog('experiments/', {
-      name: `${run.workflow}: ${run.hypothesis}`.slice(0, 200),
-      feature_flag_key: run.flag,
-      parameters: { feature_flag_variants: [{ key: 'control', rollout_percentage: 50 }, { key: 'test', rollout_percentage: 50 }] },
-      start_date: new Date().toISOString(),
-    });
-    run.experimentId = exp.id; run.status = 'running';
-    log(run, 'launch', { experimentId: exp.id });
-    console.log(`experiment ${exp.id} running on ${run.flag}`);
-  },
-
-  // Retention = exposed users with any later activity RETURN_AFTER_SEC after first exposure.
-  async evaluate(id) {
-    const run = load(id);
-    const q = `
-      SELECT e.variant AS variant, count() AS users, countIf(a.last_seen > e.t0 + toIntervalSecond(${RETURN_AFTER_SEC})) AS retained
-      FROM (SELECT person_id, argMin(properties.$feature_flag_response, timestamp) AS variant, min(timestamp) AS t0
-            FROM events WHERE event = '$feature_flag_called' AND properties.$feature_flag = '${run.flag}'
-            GROUP BY person_id) AS e
-      LEFT JOIN (SELECT person_id, max(timestamp) AS last_seen FROM events
-                 WHERE event != '$feature_flag_called' GROUP BY person_id) AS a ON e.person_id = a.person_id
-      GROUP BY variant`;
-    const { results } = await posthog('query/', { query: { kind: 'HogQLQuery', query: q } });
-    const arm = Object.fromEntries(results.map(([v, n, k]) => [v, { users: n, retained: k }]));
-    const c = arm.control || { users: 0, retained: 0 }, t = arm.test || { users: 0, retained: 0 };
-    const stats = c.users && t.users ? ztest(c.users, c.retained, t.users, t.retained) : null;
-    let verdict = 'running';
-    if (stats && c.users >= MIN_USERS && t.users >= MIN_USERS && stats.pValue < 0.05) verdict = stats.lift > 0 ? 'test' : 'control';
-    run.result = { control: c, test: t, ...stats, verdict };
-    log(run, 'evaluate', run.result);
-    console.log(JSON.stringify(run.result, null, 2));
-  },
-
-  // Droid removes the flag and keeps the winning branch of code.
-  async promote(id) {
-    const run = load(id), winner = run.result?.verdict;
-    if (!['test', 'control'].includes(winner)) throw new Error(`no winner yet (verdict: ${winner})`);
-    const branch = `promote/${run.flag}`;
-    sh('git', ['checkout', 'main']); sh('git', ['pull', '--ff-only']); sh('git', ['checkout', '-B', branch]);
-    droid(`The A/B test on PostHog flag "${run.flag}" finished; "${winner}" won.
-Remove the flag check and make the "${winner}" behavior permanent. Delete dead code from the losing variant. Keep the diff minimal.`, 'medium');
-    sh('git', ['add', '-A']);
-    sh('git', ['commit', '-m', `promote(${run.flag}): ${winner} won (lift ${(run.result.lift * 100).toFixed(1)}%, p=${run.result.pValue.toFixed(3)})`]);
-    sh('git', ['push', '-u', 'origin', branch, '--force-with-lease']);
-    run.promotePr = sh('gh', ['pr', 'create', '--fill', '--head', branch]);
-    run.status = `promoted:${winner}`;
-    log(run, 'promote', { pr: run.promotePr });
-    console.log(run.promotePr);
+    const rows = flag === '--local'
+      ? readFileSync(join(RUNS, `${id}.events.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      : await phRows(id);
+    const m = metrics(rows), v = verdict(m);
+    run.result = { metrics: m, verdict: v };
+    log(run, 'evaluate', { rows: rows.length, decision: v.decision });
+    const fmt = (x) => x == null ? '—' : x < 1 ? (x * 100).toFixed(1) + '%' : x.toFixed(1);
+    const keys = Object.keys(m.control ?? m.test ?? {}).filter((k) => !k.startsWith('_'));
+    console.log('metric'.padEnd(22) + 'control'.padStart(10) + 'test'.padStart(10));
+    for (const k of keys) console.log(k.padEnd(22) + fmt(m.control?.[k]).padStart(10) + fmt(m.test?.[k]).padStart(10));
+    console.log(`\n${v.decision}` + (v.primary ? ` — ${v.primary.metric} lift ${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : ''));
   },
 
   async status() {
     for (const f of readdirSync(RUNS).filter((f) => f.endsWith('.json')).sort()) {
       const r = JSON.parse(readFileSync(join(RUNS, f), 'utf8'));
-      const res = r.result ? ` c=${r.result.control.retained}/${r.result.control.users} t=${r.result.test.retained}/${r.result.test.users} → ${r.result.verdict}` : '';
-      console.log(`${r.id.padEnd(40)} ${r.status.padEnd(16)}${res}`);
+      console.log(`${r.id.padEnd(36)} ${r.status.padEnd(10)} ${r.result?.verdict.decision ?? ''}`);
     }
   },
 
   async selftest() {
+    const assert = (c, ...m) => { if (!c) { console.error('FAIL', ...m); process.exit(1); } };
     const r = ztest(1000, 200, 1000, 250); // 20% vs 25%
-    console.assert(Math.abs(r.z - 2.68) < 0.01, 'z', r.z);
-    console.assert(r.pValue < 0.01 && r.pValue > 0.005, 'p', r.pValue);
-    console.assert(Math.abs(phi(1.96) - 0.975) < 1e-3, 'phi');
-    console.assert(lastJson('blah {"a": {"b": "}"}} trailing').a.b === '}', 'json');
+    assert(Math.abs(r.z - 2.68) < 0.01 && r.pValue < 0.01 && r.pValue > 0.005, 'ztest', r);
+    assert(Math.abs(phi(1.96) - 0.975) < 1e-3, 'phi');
+    assert(lastJson('blah {"a": {"b": "}"}} trailing').a.b === '}', 'lastJson');
+    // The pipeline should recover the effect we simulate, and see nothing when there is none.
+    const now = Date.UTC(2026, 11, 13);
+    const run = { id: 'selftest', workflow: 'onboarding', sim: SIM_DEFAULT };
+    const m = metrics(simulate(run, 2000, now, 7), now);
+    assert(Math.abs(m.control.completionRate - 0.55) < 0.03 && Math.abs(m.test.completionRate - 0.65) < 0.03, 'completion', m);
+    assert(Math.abs(m.control.d1Retention - 0.30) < 0.04 && Math.abs(m.test.d1Retention - 0.36) < 0.04, 'd1', m);
+    assert(verdict(m).decision === 'test better', 'verdict', verdict(m));
+    const same = { ...run, sim: { control: SIM_DEFAULT.control, test: SIM_DEFAULT.control } };
+    let falsePositives = 0; // at p<0.05 expect ~1 in 20 by chance
+    for (let s = 0; s < 20; s++) falsePositives += verdict(metrics(simulate(same, 500, now, 100 + s), now)).decision !== 'inconclusive';
+    assert(falsePositives <= 3, 'null effect false positives', falsePositives);
     console.log('ok');
   },
 };
 
 const [cmd, ...args] = process.argv.slice(2);
-if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')}> [arg]`); process.exit(1); }
+if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')}> [args]`); process.exit(1); }
 await cmds[cmd](...args);
