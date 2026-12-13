@@ -32,6 +32,7 @@
   .phone h3 { font-size:13px; font-weight:600; margin:0 0 8px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
   .device { width:100%; max-width:280px; aspect-ratio: 390/844; border:9px solid var(--frame); border-radius:38px; overflow:hidden; background:#fff; position:relative; }
   .device img { width:100%; height:100%; object-fit:cover; object-position:top; display:block; }
+  iframe.live { position:absolute; width:390px; height:844px; border:0; transform-origin:0 0; background:#fff; z-index:2; }
   .device .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:#71717a; font-size:13px; background:var(--bg); }
   .caption { min-height: 40px; font-size:13px; text-align:center; margin-top:8px; }
   .caption b { color: var(--acc); font-weight: 600; }
@@ -151,7 +152,7 @@ function phone(r, variant, label) {
   const i = Math.min(step, g.nodes.length - 1), n = g.nodes[i];
   const into = g.edges.find((e) => e.to === n.id && !e.back);
   return `<div class="phone"><h3>${label}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener">open</a>` : ''}</h3>
-    <div class="device"><img src="${esc(n.shot)}" alt="${esc(n.title)}"></div>
+    <div class="device" data-slot="${variant}" data-src="${url ? esc(url.replace(/\/$/, '') + (n.route || '/')) : ''}"><img src="${esc(n.shot)}" alt="${esc(n.title)}"></div>
     <div class="caption">${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br><span class="mut">${i + 1} / ${g.nodes.length}</span></div>
     ${tree(g, variant, n.id)}</div>`;
 }
@@ -178,7 +179,24 @@ function stats(r) {
     <table><tr><th>Signal</th><th>Current</th><th>Your change</th><th>Δ</th></tr>${rows}</table></div>`;
 }
 
-function render() {
+// Live phones: the real apps run in iframes on a layer that's never re-rendered (moving an iframe reloads it).
+// Each render only positions them over the phone frames and navigates when the screen changes.
+const frames = {};
+function placeFrames() {
+  for (const v of ['control', 'test']) {
+    const slot = document.querySelector(`.device[data-slot="${v}"]`), want = slot?.dataset.src;
+    let f = frames[v];
+    if (!want) { if (f) f.style.display = 'none'; continue; }
+    if (!f) { f = frames[v] = Object.assign(document.createElement('iframe'), { className: 'live', title: `${v} (live)` }); document.body.append(f); }
+    if (f.dataset.src !== want) { f.dataset.src = want; f.src = want; }
+    const r = slot.getBoundingClientRect(), bw = parseFloat(getComputedStyle(slot).borderLeftWidth), w = r.width - 2 * bw, k = w / 390;
+    Object.assign(f.style, { display: 'block', left: `${r.left + bw + scrollX}px`, top: `${r.top + bw + scrollY}px`, transform: `scale(${k})`,
+      height: `${(r.height - 2 * bw) / k}px`, borderRadius: `${(parseFloat(getComputedStyle(slot).borderRadius) - bw) / k}px` });
+  }
+}
+addEventListener('resize', placeFrames);
+function render() { renderInner(); placeFrames(); }
+function renderInner() {
   const base = runs.find((x) => x.base), list = runs.filter((x) => !x.base);
   const r = fresh ? base : list.find((x) => x.id === current) ?? list[0] ?? base;
   if (!r) { setMode('new'); $('run').innerHTML = '<div class="card mut">Nothing walked yet.</div>'; $('older').innerHTML = ''; return; }

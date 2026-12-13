@@ -7,7 +7,7 @@
   "status": "base",
   "log": [
     {
-      "at": "2026-12-13T21:24:48.795Z",
+      "at": "2026-12-13T21:29:46.406Z",
       "step": "base",
       "repo": "AyubM/expo-demo-app",
       "screens": 4
@@ -15,14 +15,15 @@
   ],
   "flows": {
     "control": {
-      "url": "http://127.0.0.1:44915/",
+      "url": "http://127.0.0.1:38971/",
       "nodes": [
         {
           "id": 0,
           "title": "Follow the sleigh",
           "path": [],
           "depth": 0,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-0.png",
+          "route": "/onboarding",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197385880-0.png",
           "deadEnd": false
         },
         {
@@ -32,7 +33,8 @@
             "Continue"
           ],
           "depth": 1,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-1.png",
+          "route": "/onboarding/cookies",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197385880-1.png",
           "deadEnd": false
         },
         {
@@ -43,7 +45,8 @@
             "Leave these for Santa"
           ],
           "depth": 2,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-2.png",
+          "route": "/onboarding/ready",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197385880-2.png",
           "deadEnd": false
         },
         {
@@ -55,7 +58,8 @@
             "Start tracking"
           ],
           "depth": 3,
-          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197087770-3.png",
+          "route": "/",
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197385880-3.png",
           "deadEnd": true
         }
       ],
@@ -83,5 +87,8 @@
   },
   "builds": {
     "control": "/home/lain_iwakura/Documents/sleigh-backlog/retention-factory/runs/.web-base-control"
+  },
+  "deployments": {
+    "control": "https://expo-demo-m8k7yyiuc-saahithv6s-projects.vercel.app"
   }
 }

@@ -1,6 +1,7 @@
 // Dashboard actions → queue. The local `factory.mjs watch` worker picks them up:
 // {type:'request', text} builds a new variant, {type:'iterate', id, text} revises it, {type:'approve', id} publishes, {type:'base', repo} loads a GitHub repo as the starting app.
 import { put } from '@vercel/blob';
+import { wake } from '../sandbox/wake.js';
 
 export async function POST(req) {
   const { type = 'request', id = '', workflow = 'onboarding', text = '', repo = '' } = await req.json().catch(() => ({}));
@@ -13,5 +14,6 @@ export async function POST(req) {
   const at = new Date().toISOString();
   await put(`requests/${at}.json`, JSON.stringify({ type, id: id || undefined, repo: repo || undefined, workflow: String(workflow).slice(0, 40), change, at }),
     { access: 'public', addRandomSuffix: true, contentType: 'application/json' });
-  return Response.json({ queued: true, at });
+  const worker = await wake().catch((e) => `wake failed: ${e.message}`);
+  return Response.json({ queued: true, at, worker });
 }

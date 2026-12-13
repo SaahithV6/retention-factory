@@ -1,0 +1,229 @@
+{
+  "id": "12-13-add-emojis-to-the-treat",
+  "repo": "AyubM/expo-demo-app",
+  "workflow": "onboarding",
+  "branch": "exp/12-13-add-emojis-to-the-treat",
+  "name": "add-emojis-to-the-treat",
+  "change": "add emojis to the treat buttons",
+  "status": "needs revision",
+  "sim": {
+    "control": {
+      "stepPass": [
+        0.85,
+        0.72,
+        0.8,
+        0.85
+      ],
+      "ret1": 0.4,
+      "ret7": 0.18,
+      "dropoutReturn": 0.3,
+      "error": 0.03
+    },
+    "test": {
+      "stepPass": [
+        0.9,
+        0.8,
+        0.85,
+        0.88
+      ],
+      "ret1": 0.44,
+      "ret7": 0.21,
+      "dropoutReturn": 0.3,
+      "error": 0.03
+    }
+  },
+  "log": [
+    {
+      "at": "2026-12-13T21:26:05.553Z",
+      "step": "request",
+      "change": "add emojis to the treat buttons",
+      "repo": "AyubM/expo-demo-app"
+    },
+    {
+      "at": "2026-12-13T21:26:06.983Z",
+      "step": "build",
+      "feedback": null
+    },
+    {
+      "at": "2026-12-13T21:26:46.338Z",
+      "step": "built",
+      "summary": "**Checks:**\n- **Typecheck (`npx tsc --noEmit`)** fails with 2 errors in files I didn't touch. TypeScript can't find type declarations for the CSS imports in `animated-icon.web.tsx` and `theme.ts`. `cookies.tsx` has no errors.\n- **Lint (`npm run lint`)** reports 1 error, also in a file I didn't touch: an unescaped `'` in `src/app/(app)/explore.tsx`. `cookies.tsx` is clean.\n**The lockfile:** the project had no ESLint setup, so `expo lint` installed `eslint` and `eslint-config-expo`, added them to `package.json`, created `eslint.config.js` and rewrote `package-lock.json`.\n- I reverted `package.json` and deleted `eslint.config.js`.\n- `package-lock.json` already had uncommitted changes before I started. The lint run's install was added on top of them, so I can't restore your version without los"
+    },
+    {
+      "at": "2026-12-13T21:27:29.858Z",
+      "step": "iterate",
+      "feedback": null,
+      "validation": false,
+      "screens": {
+        "control": 4,
+        "test": 4
+      }
+    }
+  ],
+  "builds": {
+    "control": "/home/lain_iwakura/Documents/sleigh-backlog/retention-factory/runs/.web-base-control",
+    "test": "/home/lain_iwakura/Documents/sleigh-backlog/retention-factory/runs/.web-12-13-add-emojis-to-the-treat-test"
+  },
+  "flows": {
+    "control": {
+      "url": "http://127.0.0.1:46045/",
+      "nodes": [
+        {
+          "id": 0,
+          "title": "Follow the sleigh",
+          "path": [],
+          "depth": 0,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197164030-0.png",
+          "deadEnd": false
+        },
+        {
+          "id": 1,
+          "title": "Cookies for Santa",
+          "path": [
+            "Continue"
+          ],
+          "depth": 1,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197164030-1.png",
+          "deadEnd": false
+        },
+        {
+          "id": 2,
+          "title": "You're set",
+          "path": [
+            "Continue",
+            "Leave these for Santa"
+          ],
+          "depth": 2,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197164030-2.png",
+          "deadEnd": false
+        },
+        {
+          "id": 3,
+          "title": "Santa tracker",
+          "path": [
+            "Continue",
+            "Leave these for Santa",
+            "Start tracking"
+          ],
+          "depth": 3,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/base/control/1797197164030-3.png",
+          "deadEnd": true
+        }
+      ],
+      "edges": [
+        {
+          "from": 0,
+          "to": 1,
+          "label": "Continue",
+          "back": false
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "label": "Leave these for Santa",
+          "back": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "label": "Start tracking",
+          "back": false
+        }
+      ]
+    },
+    "test": {
+      "url": "http://127.0.0.1:34961/",
+      "nodes": [
+        {
+          "id": 0,
+          "title": "Follow the sleigh",
+          "path": [],
+          "depth": 0,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/12-13-add-emojis-to-the-treat/test/1797197249070-0.png",
+          "deadEnd": false
+        },
+        {
+          "id": 1,
+          "title": "Cookies for Santa",
+          "path": [
+            "Continue"
+          ],
+          "depth": 1,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/12-13-add-emojis-to-the-treat/test/1797197249070-1.png",
+          "deadEnd": false
+        },
+        {
+          "id": 2,
+          "title": "You're set",
+          "path": [
+            "Continue",
+            "Leave these for Santa"
+          ],
+          "depth": 2,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/12-13-add-emojis-to-the-treat/test/1797197249070-2.png",
+          "deadEnd": false
+        },
+        {
+          "id": 3,
+          "title": "Santa tracker",
+          "path": [
+            "Continue",
+            "Leave these for Santa",
+            "Start tracking"
+          ],
+          "depth": 3,
+          "shot": "https://h1mpkzbdbneuvhfh.public.blob.vercel-storage.com/flows/12-13-add-emojis-to-the-treat/test/1797197249070-3.png",
+          "deadEnd": true
+        }
+      ],
+      "edges": [
+        {
+          "from": 0,
+          "to": 1,
+          "label": "Continue",
+          "back": false
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "label": "Leave these for Santa",
+          "back": false
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "label": "Start tracking",
+          "back": false
+        }
+      ]
+    }
+  },
+  "validation": {
+    "pass": false,
+    "checks": [
+      {
+        "name": "Expo web build",
+        "pass": true
+      },
+      {
+        "name": "PostHog onboarding events still in code",
+        "pass": false
+      },
+      {
+        "name": "Diff implements the request",
+        "pass": true,
+        "note": "In src/app/onboarding/cookies.tsx, TREATS changed to ['🍪 Chocolate chip', '🧈 Shortbread', '🥛 A glass of milk']. These strings become the treat button labels in OnboardingScreen, so each treat button now shows an emoji."
+      },
+      {
+        "name": "No behavior changes outside the request",
+        "pass": false,
+        "note": "The commit also rewrites package-lock.json (about 5,400 lines added and 1,500 removed). The lockfile now lists eslint ^9.0.0 and eslint-config-expo ~58.0.4 as devDependencies, but package.json does not change and does not list them. Many 'peer' flags also flip, so the dependency tree changes for reasons unrelated to the request. Separately, an uncommitted change in app.json (web.output 'server' -> 'single', plus the trailing newline removed) changes how the web app is built. That change is not in the commit and should not be included. Minor: the treat labels also serve as state keys and accessibility labels, which now contain emojis. That is harmless here."
+      },
+      {
+        "name": "onboarding_step_viewed fires on every screen with a correct 1-based step and step_name, and onboarding_completed fires at the end",
+        "pass": false,
+        "note": "Neither event exists anywhere in src, scripts, or package.json, on this branch or on origin/main. None of the three onboarding screens (index, cookies, ready), OnboardingScreen, or use-onboarding-progress has an analytics or track call. completeOnboarding() only updates in-memory state and AsyncStorage. The diff did not remove the tracking (it was never there), but the required tracking is still missing."
+      }
+    ]
+  }
+}

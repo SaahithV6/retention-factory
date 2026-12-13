@@ -70,7 +70,7 @@ function useRepo(repo) {
   APP_DIR = join(APPS, repo.replace('/', '__'));
   PROJECT = env.VERCEL_PROJECT || slug(repo.split('/')[1]);
   mkdirSync(APPS, { recursive: true });
-  if (!existsSync(APP_DIR)) sh('gh', ['repo', 'clone', repo, APP_DIR, '--', '-q'], APPS);
+  if (!existsSync(APP_DIR)) sh('git', ['clone', '-q', `https://github.com/${repo}.git`, APP_DIR], APPS); // auth: gh helper locally, GH_TOKEN helper in the sandbox
   else sh('git', ['fetch', '-q', 'origin']);
   if (!existsSync(join(APP_DIR, 'node_modules'))) sh('npm', ['install', '--silent', '--no-audit', '--no-fund']);
 }
@@ -136,34 +136,39 @@ async function walk(run, variant, url) {
   return g;
 }
 
-// Build and walk locally: the phones only need screenshots, so nothing goes to Vercel until Publish.
+// Build, walk locally (tree + fallback screenshots right away) and upload the build so the phones run it live.
 async function ship(run, variant, dir) {
   const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
-  try { run.flows = { ...run.flows, [variant]: await walk(run, variant, local.url) }; }
+  const deployed = deployStatic(out); // prebuilt upload (~15s) so the phones can run the real app
+  try { run.flows = { ...run.flows, [variant]: await walk(run, variant, local.url) }; run.builds = { ...run.builds, [variant]: out }; save(run); }
   finally { local.close(); }
-  run.builds = { ...run.builds, [variant]: out };
+  run.deployments = { ...run.deployments, [variant]: await deployed };
   save(run);
 }
 
-// main checked out next to the branch, for the control version. Shares the app's node_modules.
-function controlDir() {
-  const wt = join(RUNS, `.wt-${basename(APP_DIR)}`);
-  sh('git', ['fetch', '-q', 'origin', 'main']);
-  if (!existsSync(wt)) sh('git', ['worktree', 'add', '--detach', wt, 'origin/main']);
-  else sh('git', ['checkout', '-q', '--detach', 'origin/main'], wt);
+// A detached checkout next to the app for building, so builds never touch the tree Droid and the reviewer use.
+// Shares the app's node_modules.
+function buildDir(ref, name) {
+  const wt = join(RUNS, `.wt-${basename(APP_DIR)}-${name}`);
+  if (!existsSync(wt)) sh('git', ['worktree', 'add', '-q', '--detach', wt, ref]);
+  else sh('git', ['checkout', '-q', '--force', '--detach', ref], wt);
   if (!existsSync(join(wt, 'node_modules'))) symlinkSync(join(APP_DIR, 'node_modules'), join(wt, 'node_modules'));
   return wt;
 }
+const controlDir = () => { sh('git', ['fetch', '-q', 'origin', 'main']); return buildDir('origin/main', 'control'); };
 
 // Factory Primitives validation: does the Droid-built artifact do what was asked without breaking measurement?
 async function validate(run) {
-  const grep = (word) => { try { return !!sh('git', ['grep', '-l', word, '--', ':!node_modules']); } catch { return false; } };
-  const events = { name: 'PostHog onboarding events still in code', pass: grep('onboarding_step_viewed') && grep('onboarding_completed') };
+  const grep = (word, ref = 'HEAD') => { try { return !!sh('git', ['grep', '-l', word, ref, '--', ':!node_modules']); } catch { return false; } };
+  const tracked = ['onboarding_step_viewed', 'onboarding_completed'].filter((w) => grep(w, 'origin/main'));
+  const events = tracked.length // only applies once the app sends analytics events
+    ? { name: 'Analytics events still in code', pass: tracked.every((w) => grep(w)) }
+    : { name: 'Analytics events (app has none yet)', pass: true, note: 'skipped' };
   let review;
   try {
     review = lastJson(await droidA(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
 The developer asked for: "${run.change}"
-Check: (1) the diff implements that request; (2) nothing outside the request changed behavior; (3) every onboarding screen still fires onboarding_step_viewed with the right 1-based step and step_name, and onboarding_completed fires at the end. Do not edit files.
+Check: (1) the diff implements that request; (2) nothing outside the request changed behavior; (3) if origin/main sends onboarding analytics events (onboarding_step_viewed, onboarding_completed), they still fire correctly; if it sends none, mark this check passed with note "not applicable". Do not edit files.
 Reply with only JSON: {"pass": true|false, "checks": [{"name": "...", "pass": true|false, "note": "..."}]}`));
   } catch (e) { review = { pass: false, checks: [{ name: 'Droid review', pass: false, note: e.message.slice(0, 200) }] }; }
   const checks = [events, ...(review.checks ?? [])];
@@ -340,7 +345,7 @@ async function start({ workflow = 'onboarding', change, repo }) {
   const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null; // reuse the walked base as control
   const same = base?.flows?.control && (base.repo ?? null) === (repo ?? null);
   const run = save({ id, repo: repo ?? null, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [],
-    ...(same && { builds: { control: base.builds?.control }, flows: { control: base.flows.control } }) });
+    ...(same && { builds: { control: base.builds?.control }, deployments: { control: base.deployments?.control }, flows: { control: base.flows.control } }) });
   log(run, 'request', { change, repo });
   await cmds.iterate(id);
 }
@@ -372,14 +377,16 @@ const cmds = {
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
       : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}
 Implement it.
-Keep the diff minimal. If the app sends PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed), keep them firing for every step. Run lint/typecheck if available.`, 'medium');
+Keep the diff minimal. Do not install, add or upgrade packages unless the request needs them. If the app sends PostHog onboarding events (onboarding_step_viewed with step/step_name, onboarding_completed), keep them firing for every step. Run lint/typecheck if available.`, 'medium');
+    // Lint/typecheck runs can install tools and rewrite the lockfile; drop that unless package.json really changed.
+    if (!sh('git', ['status', '--porcelain', 'package.json'])) sh('git', ['checkout', '--', 'package-lock.json']);
     sh('git', ['add', '-A']);
     sh('git', ['commit', '-q', '-m', `${run.name}: ${note || run.change}`]);
     log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
     run.status = 'walking flows'; save(run);
     const [v, built] = await Promise.all([
       validate(run),
-      Promise.all([ship(run, 'test', APP_DIR), run.flows?.control ? null : ship(run, 'control', controlDir())]).then(() => true, (e) => e),
+      Promise.all([ship(run, 'test', buildDir('HEAD', 'test')), run.flows?.control ? null : ship(run, 'control', controlDir())]).then(() => true, (e) => e),
       shA('git', ['push', '-q', '-u', 'origin', run.branch]),
     ]);
     if (built !== true) throw built;
@@ -393,11 +400,7 @@ Keep the diff minimal. If the app sends PostHog onboarding events (onboarding_st
   // Designer is satisfied: publish both versions and start measuring. Usage stats exist only from here on.
   async approve(id) {
     const run = load(id);
-    need(run.builds?.control && run.builds?.test, 'both builds (run iterate first)');
-    useRepo(run.repo);
-    run.status = 'deploying'; save(run);
-    const [control, test] = await Promise.all([deployStatic(run.builds.control), deployStatic(run.builds.test)]);
-    run.deployments = { control, test };
+    need(run.deployments?.control && run.deployments?.test, 'both versions (run iterate first)');
     run.status = 'published';
     log(run, 'publish', run.deployments);
     const live = env.POSTHOG_PROJECT_API_KEY && env.POSTHOG_PERSONAL_API_KEY;

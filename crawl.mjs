@@ -2,10 +2,11 @@
 // screenshots each distinct screen, and returns the screen graph. The dashboard
 // plays the screenshots on the phone frames and draws the graph (loops, dead ends).
 import { chromium } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-const CHROME = process.env.CHROME_PATH || '/usr/bin/chromium';
+// System Chromium on the laptop; Playwright's bundled one in the sandbox.
+const CHROME = process.env.CHROME_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
 const CLICKABLE = 'button, a[href], [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"]';
 
 // Visible, labelled tap targets in DOM order.
@@ -68,7 +69,8 @@ export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTap
   const record = async (path, depth) => {
     const { key, title } = await screenKey(page);
     if (byKey.has(key)) return { node: byKey.get(key), fresh: false };
-    const node = { id: nodes.length, title, path, depth, shot: `${nodes.length}.png` };
+    const u = new URL(page.url());
+    const node = { id: nodes.length, title, path, depth, route: `${u.pathname}${u.search}${u.hash}`, shot: `${nodes.length}.png` };
     await page.screenshot({ path: join(outDir, node.shot) });
     nodes.push(node); byKey.set(key, node);
     return { node, fresh: true };
