@@ -94,18 +94,20 @@ async function buildWeb(dir, run, variant) {
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
   '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.jpg': 'image/jpeg' };
-// Local static server with SPA fallback, so the walker doesn't wait for Vercel.
-function serve(dir) {
+// Static server with SPA fallback. root() is read per request so a hosted port can switch builds in place.
+function serveRoot(root, port = 0, hostname = port ? '0.0.0.0' : '127.0.0.1') {
   return new Promise((ok) => {
     const srv = createServer((req, res) => {
+      const dir = root();
       let f = join(dir, decodeURIComponent(new URL(req.url, 'http://x').pathname));
       if (!f.startsWith(dir) || !existsSync(f) || statSync(f).isDirectory()) f = join(dir, 'index.html');
-      res.writeHead(200, { 'Content-Type': TYPES[extname(f)] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': TYPES[extname(f)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
       res.end(readFileSync(f));
     });
-    srv.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${srv.address().port}/`, close: () => srv.close() }));
+    srv.listen(port, hostname, () => ok({ url: `http://127.0.0.1:${srv.address().port}/`, close: () => srv.close() }));
   });
 }
+const serve = (dir) => serveRoot(() => dir); // throwaway local server for the walker
 
 // Upload the prebuilt output; Vercel serves it without building anything.
 async function deployStatic(dir) {
@@ -137,9 +139,20 @@ async function walk(run, variant, url) {
 }
 
 // Build, walk locally (tree + fallback screenshots right away) and upload the build so the phones run it live.
+// In the Sandbox the phones point straight at the worker's public ports; no upload, no Vercel login needed.
+const PORTS = { control: 3000, test: 3001 }, hosted = {};
+function host(variant, site) {
+  const url = env[`SANDBOX_URL_${variant.toUpperCase()}`];
+  if (!url) return null;
+  if (!hosted[variant]) { hosted[variant] = { site }; serveRoot(() => hosted[variant].site, PORTS[variant]); }
+  hosted[variant].site = site;
+  return url;
+}
+
 async function ship(run, variant, dir) {
   const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
-  const deployed = deployStatic(out); // prebuilt upload (~15s) so the phones can run the real app
+  const sandboxUrl = host(variant, site);
+  const deployed = sandboxUrl ? Promise.resolve(sandboxUrl) : deployStatic(out); // laptop: prebuilt upload (~15s)
   try { run.flows = { ...run.flows, [variant]: await walk(run, variant, local.url) }; run.builds = { ...run.builds, [variant]: out }; save(run); }
   finally { local.close(); }
   run.deployments = { ...run.deployments, [variant]: await deployed };
