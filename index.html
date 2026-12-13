@@ -220,6 +220,11 @@ function tree(full, curId, key) {
 const caption = (g, i) => { const n = g.nodes[i], into = g.edges.find((e) => e.to === n.id && !e.back);
   return `${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br>${i + 1} / ${g.nodes.length}`; };
 const routeUrl = (url, n) => url && n.direct !== false ? url.replace(/\/$/, '') + (n.route || '/') : null;
+// Autoplay loops through the walk's cached screenshots (preloaded, no worker traffic). Pause/step makes the phone
+// live at that screen so you can tap around; a walk that's still refreshing after a change is shown live too.
+const preloaded = new Set();
+function preload(g) { for (const n of g?.nodes ?? []) if (n.shot && !preloaded.has(n.shot)) { preloaded.add(n.shot); new Image().src = n.shot; } }
+const pick = (g, url, n) => (playing && !g.stale) ? null : routeUrl(url, n);
 
 // ---- state ----
 let runs = [], page = 'home', openId = null, step = 0, playing = true, watching = null;
@@ -234,7 +239,7 @@ function showStep() {
     const b = base(), g = b?.flows?.control;
     if (!g?.nodes?.length) { phones.home.message(b?.status === 'walking flows' ? 'Loading the app…' : 'Load an app from the menu'); return; }
     const i = step % g.nodes.length;
-    phones.home.show(routeUrl(b.deployments?.control, g.nodes[i]), g.nodes[i].shot);
+    preload(g); phones.home.show(pick(g, b.deployments?.control, g.nodes[i]), g.nodes[i].shot);
     return;
   }
   const r = current(); if (!r) return;
@@ -243,8 +248,8 @@ function showStep() {
     const g = r.flows?.[v];
     if (!g?.nodes?.length) { phones[ph].message(WORKING[r.status] ? `${WORKING[r.status]}…` : r.status === 'failed' ? 'Build failed' : ''); $(cap).innerHTML = ''; $(tr).innerHTML = ''; continue; }
     const i = Math.min(step % len, g.nodes.length - 1);
-    const live = v === 'control' || r === activeTest(); // older tests: screenshots (the live port serves the active one)
-    phones[ph].show(live ? routeUrl(r.deployments?.[v], g.nodes[i]) : null, g.nodes[i].shot);
+    const live = v === 'control' || r === activeTest(); // older tests: screenshots only (the live port serves the active one)
+    preload(g); phones[ph].show(live ? pick(g, r.deployments?.[v], g.nodes[i]) : null, g.nodes[i].shot);
     $(cap).innerHTML = caption(g, i); $(tr).innerHTML = tree(g, g.nodes[i].id, `${r.id}:${v}:${g.nodes.length}`);
   }
   document.querySelectorAll('svg.tree g').forEach((el) => (el.onclick = () => { playing = false; syncPlay(); step = Number(el.dataset.i); showStep(); }));
@@ -331,7 +336,7 @@ function route() {
   showStep();
 }
 addEventListener('hashchange', route);
-$('play').onclick = () => { playing = !playing; syncPlay(); };
+$('play').onclick = () => { playing = !playing; syncPlay(); showStep(); };
 $('prev').onclick = () => { playing = false; syncPlay(); step = Math.max(0, step - 1); showStep(); };
 $('next').onclick = () => { playing = false; syncPlay(); step++; showStep(); };
 setInterval(() => { if (playing && load.started) { step++; showStep(); } }, 2200);
