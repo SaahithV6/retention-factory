@@ -88,6 +88,11 @@
     border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.08); transition:transform .12s ease; }
   .pair .nav:hover { transform:scale(1.08); } .pair .nav:active { transform:scale(.92); }
   .pair .controls { grid-column:1 / -1; display:flex; justify-content:center; }
+  /* until the new version's screens are walked: a spinner in place of the phones */
+  .pair .wait { display:none; grid-column:1 / -1; flex-direction:column; align-items:center; justify-content:center; gap:14px; min-height:calc(var(--pw) * 2.16 + 40px); color:var(--mut); font-size:14px; }
+  .pair.walking > :not(.wait) { display:none; } .pair.walking .wait { display:flex; }
+  .spinner { width:42px; height:42px; border-radius:50%; border:3px solid var(--line); border-top-color:var(--acc); animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   .test { position:relative; padding-right:40px !important; }
   .test .x { position:absolute; top:8px; right:8px; background:transparent; color:var(--mut); padding:1px 8px; border-radius:8px; font-size:13px; }
   .test .x:hover { background:rgba(0,0,0,.06); color:var(--bad); } .test .x.sure { background:var(--bad); color:#fff; }
@@ -152,7 +157,8 @@
   <a class="back" href="#/">← All tests</a>
   <div class="q" id="tq"></div>
   <div class="steps" id="tsteps"></div>
-  <div class="pair">
+  <div class="pair" id="pair">
+    <div class="wait"><div class="spinner"></div><div id="waitText"></div></div>
     <button class="nav" id="prev" aria-label="Previous screen">‹</button>
     <div class="col"><div class="label">Before</div><div class="device" id="phoneA"></div><div class="caption" id="capA"></div><div id="treeA"></div></div>
     <div class="col"><div class="label">After</div><div class="device" id="phoneB"></div><div class="caption" id="capB"></div><div id="treeB"></div></div>
@@ -279,6 +285,11 @@ function showStep() {
   const r = current(); if (!r) return;
   const c = valid(r, 'control'), t = valid(r, 'test'), ps = pairs(r), [cn, tn] = ps.length ? at(ps) : [null, null];
   preload(c); preload(t);
+  // Until both sides are walked from their current commits there's nothing to compare: a spinner instead of the phones.
+  const waiting = !c || !t;
+  $('pair').classList.toggle('walking', waiting);
+  if (waiting) { $('waitText').textContent = r.status === 'failed' ? 'Build failed' : r.walkError ? `Could not capture the screens: ${r.walkError}` : pendingNote(r);
+    $('pair').querySelector('.spinner').style.display = r.status === 'failed' || r.walkError ? 'none' : ''; return; }
   // Autoplay shows pictures. Paused, a phone runs the real app at that screen when the worker is serving this commit.
   const side = (v, n) => ({ url: playing ? null : liveUrl(r, v, n), shot: n.shot });
   phones.A.show(!c ? { note: pendingNote(r) } : cn ? side('control', cn) : { note: 'Not in the current app' });
