@@ -419,11 +419,18 @@ async function send(body, msgEl) {
   const j = await res.json().catch(() => ({}));
   msgEl.textContent = res.ok ? 'Queued. Droid is on it.' : (j.error || 'failed');
   if (res.ok) setTimeout(load, 800);
-  return res.ok;
+  return res.ok ? j : null;
 }
 $('send').onclick = async () => {
-  const before = new Set(tests().map((x) => x.id)), text = $('text').value.trim();
-  if (await send({ type: 'request', text, repo: base()?.repo || repoOverride }, $('msg'))) { $('text').value = ''; watching = before; pendingCard = { text, before }; renderList(); }
+  const before = new Set(tests().map((x) => x.id)), text = $('text').value.trim(), repo = base()?.repo || repoOverride;
+  const j = await send({ type: 'request', text, repo }, $('msg'));
+  if (!j) return;
+  $('text').value = ''; $('msg').textContent = '';
+  if (j.id) { // the worker created the test already: open its page now; the next poll fills in the rest
+    if (!runs.some((r) => r.id === j.id)) runs.unshift({ id: j.id, repo, change: text, status: 'requested', log: [{ at: new Date().toISOString(), step: 'request', change: text }],
+      ...(base()?.shas?.control && { shas: { control: base().shas.control }, deployments: { control: base().deployments?.control }, flows: { control: base().flows?.control } }) });
+    working = j.id; location.hash = `#/test/${j.id}`;
+  } else { watching = before; pendingCard = { text, before }; renderList(); } // older worker: wait for it to appear
 };
 $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('send').click(); } };
 $('revise').onclick = async () => { if (await send({ type: 'iterate', id: openId, text: $('fb').value.trim() }, $('msg2'))) $('fb').value = ''; };

@@ -383,11 +383,12 @@ let current = null; // the job the worker is on: { type, id }
 const tipOf = (branch, app = APP_DIR) => revOf(`refs/heads/${branch}`, app) ?? revOf(`refs/remotes/origin/${branch}`, app); // local first: a push may have failed
 const WORKING = ['requested', 'building', 'validating', 'walking flows', 'deploying'];
 
-async function start({ workflow = 'onboarding', change, repo }) {
+// Create the test's record the moment it's asked for, so the dashboard can open its page straight away.
+// The id names the branch too, so it must be new in both places: a reused branch would stack this test on an old one.
+function reserve({ workflow = 'onboarding', change, repo }) {
   if (!change) throw new Error('request <workflow> "<what you want, in plain text>"');
-  await useRepo(repo);
-  // The id names the branch too, so it must be new in both places: a reused branch would stack this test on an old one.
-  const taken = (id) => existsSync(join(RUNS, `${id}.json`)) || !!tipOf(`exp/${id}`);
+  const app = appDir(repo), known = existsSync(join(app, '.git'));
+  const taken = (id) => existsSync(join(RUNS, `${id}.json`)) || (known && !!tipOf(`exp/${id}`, app));
   const stem = `${new Date().toISOString().slice(5, 10)}-${slug(change.split(/\s+/).slice(0, 5).join(' '))}`;
   let id = stem;
   for (let n = 2; taken(id); n++) id = `${stem.slice(0, 56)}-${n}`;
@@ -396,7 +397,15 @@ async function start({ workflow = 'onboarding', change, repo }) {
   save({ id, repo: repo ?? null, workflow, branch: `exp/${id}`, name: id.slice(6), change, status: 'requested', sim: SIM_DEFAULT,
     log: [{ at: new Date().toISOString(), step: 'request', change, repo }],
     ...(same && { shas: { control: base.shas.control }, deployments: { control: base.deployments.control }, flows: { control: base.flows.control } }) });
+  return id;
+}
+
+async function start(r) {
+  const id = r.id ?? reserve(r); // from the dashboard the record already exists
   if (current) current.id = id;
+  const run = load(id);
+  await useRepo(run.repo);
+  if (tipOf(run.branch) && !run.log.some((l) => l.step === 'build')) throw new Error(`branch ${run.branch} already exists in the app's repo`); // never stack on an old test
   await cmds.iterate(id);
 }
 
@@ -582,8 +591,10 @@ If the app sends analytics events for this workflow, keep them firing for every 
           const bad = problem(b);
           if (bad) return json(res, 400, { error: bad });
           if (b.type === 'activate') return json(res, 200, { live: activate(b.id), state: liveState() }); // instant, no queue
-          queue.push({ type: b.type ?? 'request', id: b.id, repo: b.repo, workflow: typeof b.workflow === 'string' ? b.workflow.slice(0, 40) : undefined, change: b.change?.trim().slice(0, 1000) });
-          return json(res, 200, { queued: true, pending: queue.length });
+          const job = { type: b.type ?? 'request', id: b.id, repo: b.repo, workflow: typeof b.workflow === 'string' ? b.workflow.slice(0, 40) : undefined, change: b.change?.trim().slice(0, 1000) };
+          if (job.type === 'request') job.id = reserve(job); // the record exists now; the dashboard opens its page right away
+          queue.push(job);
+          return json(res, 200, { queued: true, pending: queue.length, id: job.id });
         }
         json(res, 404, { error: 'not found' });
       } catch (e) { try { json(res, 500, { error: e.message }); } catch {} }
@@ -599,7 +610,8 @@ If the app sends analytics events for this workflow, keep them firing for every 
     else if (base?.repo) queue.push({ type: 'base', repo: base.repo }); // older record, or its build is gone
     for (const r of runs.filter((r) => !r.base).sort((a, b) => (a.log[0]?.at ?? '').localeCompare(b.log[0]?.at ?? ''))) {
       const lastBuild = r.log.findLastIndex((l) => l.step === 'build'), lastBuilt = r.log.findLastIndex((l) => l.step === 'built');
-      if (WORKING.includes(r.status) && lastBuilt < lastBuild) // Droid hadn't committed: nothing to finish
+      if (r.status === 'requested' && lastBuild < 0) queue.push({ type: 'request', id: r.id }); // was still waiting in the queue
+      else if (WORKING.includes(r.status) && lastBuilt < lastBuild) // Droid hadn't committed: nothing to finish
         update(r.id, (x) => { x.status = 'failed'; x.log.push({ at: new Date().toISOString(), step: 'error', message: 'Interrupted by a worker restart. Send it again.' }); });
       else if (WORKING.includes(r.status)) queue.push({ type: 'finish', id: r.id });
       else if (!done(r, 'test') || r.flows?.test?.sha !== r.shas?.test || !r.shas?.control) queue.push({ type: 'refresh', id: r.id });
