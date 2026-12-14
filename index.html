@@ -67,9 +67,10 @@
   .device { position:relative; flex:none; width:var(--w, 300px); aspect-ratio:390/844; border-radius:calc(var(--w, 300px) * .14); padding:9px; background:#1c1c20;
     box-shadow: 0 24px 60px rgba(0,0,0,.18); }
   .device .screen { position:absolute; inset:9px; border-radius:calc(var(--w, 300px) * .12); overflow:hidden; background:#000; }
-  .device iframe, .device img { position:absolute; top:0; left:0; width:390px; height:844px; border:0; transform-origin:0 0; opacity:0; transition: opacity .22s ease; background:#000; }
+  .device iframe, .device img { position:absolute; top:0; left:0; width:390px; height:844px; border:0; transform-origin:0 0; opacity:0; transition: opacity .3s ease; background:#000; }
   .device img { object-fit:cover; object-position:top; }
   .device .on { opacity:1; }
+  .device .msg2 { pointer-events:none; } /* sits over the live layers; taps must reach the app */
   .device .msg2 { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--mut); font-size:13px; }
   .app .device { --w: 320px; }
 
@@ -77,13 +78,19 @@
   .back { display:inline-block; margin-bottom:10px; font-size:14px; }
   .q { font-size:20px; margin:0 0 10px; }
   .steps { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:18px; }
-  .steps span { font-size:12px; padding:3px 10px; border-radius:999px; background:rgba(0,0,0,.05); color:var(--mut); }
-  .steps span.done { color:var(--fg); } .steps span.now { background:var(--acc); color:#fff; }
-  .pair { display:grid; grid-template-columns: 1fr 1fr; gap:20px; background:var(--deep); border:1px solid var(--line); border-radius:20px; padding:24px; }
+  /* before | after side by side, close together; step buttons at the sides, level with the middle of the phones */
+  .pair { --pw: min(290px, 34vw, calc((100vh - 380px) * 0.4621)); display:grid; grid-template-columns: repeat(4, auto); justify-content:center; align-items:start;
+    column-gap:24px; row-gap:14px; background:var(--deep); border:1px solid var(--line); border-radius:20px; padding:24px; }
   .pair .col { display:flex; flex-direction:column; align-items:center; min-width:0; }
-  .pair .device { --w: min(290px, 38vw, calc((100vh - 360px) * 0.4621)); }
-  .pair .caption { text-align:center; }
-  .controls { display:flex; justify-content:center; gap:8px; margin:16px 0 0; }
+  .pair .device { --w: var(--pw); }
+  .pair .caption { text-align:center; max-width:var(--pw); }
+  .pair .nav { margin-top:calc(4px + var(--pw) * 1.082); width:44px; height:44px; padding:0; border-radius:50%; font-size:22px; line-height:1; background:var(--panel); color:var(--fg);
+    border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.08); transition:transform .12s ease; }
+  .pair .nav:hover { transform:scale(1.08); } .pair .nav:active { transform:scale(.92); }
+  .pair .controls { grid-column:1 / -1; display:flex; justify-content:center; }
+  .test { position:relative; padding-right:40px !important; }
+  .test .x { position:absolute; top:8px; right:8px; background:transparent; color:var(--mut); padding:1px 8px; border-radius:8px; font-size:13px; }
+  .test .x:hover { background:rgba(0,0,0,.06); color:var(--bad); } .test .x.sure { background:var(--bad); color:#fff; }
   .panel { margin-top:16px; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px 16px; font-size:13px; }
   .panel ul { list-style:none; margin:6px 0 0; padding:0; } .panel li { margin:3px 0; }
   .feedback .row { display:flex; gap:8px; align-items:flex-end; }
@@ -109,6 +116,7 @@
 <body>
 <header>
   <h1><a href="#/" style="color:var(--fg)">Retention Factory</a></h1>
+  <span id="net" class="mut small"></span>
   <div class="menu" id="menu">
     <button class="ghost" id="menuBtn"><span id="repoName">Load app</span> ▾</button>
     <div class="drop">
@@ -145,10 +153,12 @@
   <div class="q" id="tq"></div>
   <div class="steps" id="tsteps"></div>
   <div class="pair">
+    <button class="nav" id="prev" aria-label="Previous screen">‹</button>
     <div class="col"><div class="label">Before</div><div class="device" id="phoneA"></div><div class="caption" id="capA"></div><div id="treeA"></div></div>
     <div class="col"><div class="label">After</div><div class="device" id="phoneB"></div><div class="caption" id="capB"></div><div id="treeB"></div></div>
+    <button class="nav" id="next" aria-label="Next screen">›</button>
+    <div class="controls"><button class="ghost" id="play">Pause</button></div>
   </div>
-  <div class="controls"><button class="ghost" id="prev">◀ Back</button><button class="ghost" id="play">Pause</button><button class="ghost" id="next">Step ▶</button></div>
   <div class="panel feedback">
     <div class="label" id="fbLabel">Feedback</div>
     <div class="row">
@@ -167,36 +177,39 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const WORKING = { requested: 'Queued', building: 'Droid building', validating: 'Validating', 'walking flows': 'Walking flows', deploying: 'Deploying' };
 const STATUS = (s) => WORKING[s] ? ['work', WORKING[s]] : s === 'in review' ? ['ok', 'Ready'] : s === 'published' ? ['ok', 'Published']
   : s === 'needs revision' ? ['no', 'Needs revision'] : s === 'failed' ? ['no', 'Failed'] : ['', s];
-const STAGES = [['request', 'Request'], ['build', 'Droid builds'], ['validate', 'Validate'], ['iterate', 'Walk flows'], ['publish', 'Publish']];
-const NOW = { requested: 'build', building: 'build', validating: 'validate', deploying: 'iterate', 'walking flows': 'iterate' };
 
-// ---- live phone: two iframe layers; the next screen loads hidden, then fades in ----
+// ---- phone: two picture layers and two live layers; the next one loads hidden, then fades in over the last ----
+const shotUrl = (s) => (/^https?:/.test(s) ? s : `/api/shot?p=${encodeURIComponent(s)}`); // CDN-cached, loads even while the worker sleeps
 class Phone {
   constructor(el) {
-    this.el = el; el.innerHTML = '<div class="screen"><img alt=""><iframe></iframe><iframe></iframe><div class="msg2"></div></div>';
-    this.screen = el.querySelector('.screen'); [this.img] = el.getElementsByTagName('img');
-    this.frames = [...el.getElementsByTagName('iframe')]; this.msgEl = el.querySelector('.msg2'); this.front = 0; this.url = null; this.shot = null;
-    for (const f of this.frames) f.onload = () => this.reveal(f);
+    el.innerHTML = '<div class="screen"><img alt=""><img alt=""><iframe></iframe><iframe></iframe><div class="msg2"></div></div>';
+    this.screen = el.querySelector('.screen'); this.imgs = [...el.getElementsByTagName('img')]; this.frames = [...el.getElementsByTagName('iframe')];
+    this.msgEl = el.querySelector('.msg2'); this.want = null; // what should be showing: a URL, a picture or a note
     new ResizeObserver(() => this.fit()).observe(el);
   }
-  // The app renders nothing until its fonts load, so give it a moment after load before fading in.
-  reveal(f) {
-    setTimeout(() => { if (f.dataset.want !== this.url) return;
-      this.frames.forEach((x) => x.classList.toggle('on', x === f)); this.img.classList.remove('on'); this.front = this.frames.indexOf(f); }, 700);
+  fit() { const k = this.screen.clientWidth / 390; for (const x of [...this.frames, ...this.imgs]) { x.style.transform = `scale(${k})`; x.style.height = `${this.screen.clientHeight / k}px`; } }
+  only(layer) { for (const x of [...this.imgs, ...this.frames]) x.classList.toggle('on', x === layer); if (layer) this.msgEl.textContent = ''; }
+  message(text) { this.want = `note:${text}`; this.only(null); this.msgEl.textContent = text; }
+  // The live app if there's a URL, else the screen's picture, else a note.
+  show({ url, shot, note }) { if (url) this.live(url); else if (shot) this.picture(shot); else this.message(note ?? ''); }
+  live(url) {
+    if (this.want === url) return;
+    this.want = url;
+    const back = this.frames.find((f) => !f.classList.contains('on')) ?? this.frames[0];
+    back.onload = () => setTimeout(() => { if (this.want === url) this.only(back); }, 700); // the app paints a moment after load (fonts)
+    back.src = url;
   }
-  fit() { const k = this.screen.clientWidth / 390; for (const x of [...this.frames, this.img]) { x.style.transform = `scale(${k})`; x.style.height = `${this.screen.clientHeight / k}px`; } }
-  message(text) { this.msgEl.textContent = text; this.url = null; this.frames.forEach((f) => f.classList.remove('on')); this.img.classList.remove('on'); }
-  show(url, shot) {
-    this.msgEl.textContent = '';
-    if (!url) { // screen that can't be opened by URL: its screenshot
-      this.url = null;
-      const on = () => { this.img.classList.add('on'); this.frames.forEach((x) => x.classList.remove('on')); };
-      if (shot !== this.shot) { this.shot = shot; this.img.onload = on; this.img.src = shot; } else on();
-      return;
-    }
-    if (url === this.url) return;
-    this.url = url;
-    const back = this.frames[1 - this.front]; back.dataset.want = url; back.src = url;
+  picture(shot, tries = 0) {
+    if (this.want === shot && !tries) return;
+    this.want = shot;
+    const back = this.imgs.find((i) => !i.classList.contains('on')) ?? this.imgs[0];
+    back.onload = () => { if (this.want === shot) this.only(back); };
+    back.onerror = () => {
+      if (this.want !== shot) return;
+      if (tries < 3) setTimeout(() => { if (this.want === shot) this.picture(shot, tries + 1); }, [1000, 3000, 8000][tries]); // the worker may be waking
+      else { this.only(null); this.msgEl.textContent = 'Screenshot unavailable'; }
+    };
+    back.src = shotUrl(shot) + (tries ? `&retry=${tries}` : '');
   }
 }
 const phones = { home: new Phone($('homePhone')), A: new Phone($('phoneA')), B: new Phone($('phoneB')) };
@@ -218,63 +231,91 @@ function tree(full, curId, key) {
     return `<g class="${n.id === curId ? 'cur' : ''} ${n.deadEnd ? 'dead' : ''}" data-i="${full.nodes.indexOf(n)}"><rect x="${p.x - BW / 2}" y="${p.y}" width="${BW}" height="${BH}" rx="8"/>
       <text x="${p.x}" y="${p.y + 16}" text-anchor="middle">${esc(t)}</text><title>${esc(n.title)}</title></g>`; }).join('');
   const loops = g.edges.filter((e) => e.back).length;
-  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg><div class="legend">${g.nodes.length}/${full.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'}${full.stale ? ' · refreshing walk…' : ''}</div>`;
+  return `<svg class="tree" viewBox="-30 0 ${W + 60} ${H}">${edges}${nodes}</svg><div class="legend">${g.nodes.length}/${full.nodes.length} screens · ${g.edges.length} taps · ${loops} loop${loops === 1 ? '' : 's'}${full.partial ? ' · partial walk' : ''}</div>`;
 }
-const caption = (g, i) => { const n = g.nodes[i], into = g.edges.find((e) => e.to === n.id && !e.back);
-  return `${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br>${i + 1} / ${g.nodes.length}`; };
-const routeUrl = (url, n) => url && n.direct !== false ? url.replace(/\/$/, '') + (n.route || '/') : null;
-// Autoplay loops through the walk's cached screenshots (preloaded, no worker traffic). Pause/step makes the phone
-// live at that screen so you can tap around; a walk that's still refreshing after a change is shown live too.
+const caption = (g, n) => { const into = g.edges.find((e) => e.to === n.id && !e.back);
+  return `${into ? `tap <b>${esc(into.label)}</b> → ` : ''}${esc(n.title)}<br>${g.nodes.indexOf(n) + 1} / ${g.nodes.length}`; };
 const preloaded = new Set();
-function preload(g) { for (const n of g?.nodes ?? []) if (n.shot && !preloaded.has(n.shot)) { preloaded.add(n.shot); new Image().src = n.shot; } }
-const pick = (g, url, n) => (playing && !g.stale) ? null : routeUrl(url, n);
+function preload(g) { for (const n of g?.nodes ?? []) if (n.shot && !preloaded.has(n.shot)) { preloaded.add(n.shot); new Image().src = shotUrl(n.shot); } }
 
 // ---- state ----
-let runs = [], page = 'home', openId = null, step = 0, playing = true, watching = null;
+let runs = [], live = { control: null, test: null }, working = null; // live/working come from the worker: what its two app ports serve, and the job it's on
+let page = 'home', openId = null, step = 0, playing = true, watching = null;
+const deleted = new Set();
+try { runs = JSON.parse(localStorage.getItem('rf-runs')) ?? []; } catch {} // last known state: shown at once, and while the worker wakes
 const base = () => runs.find((r) => r.base);
-const tests = () => runs.filter((r) => !r.base); // newest first
-const lastAt = (r) => r.log.at(-1)?.at ?? '';
-const activeTest = () => tests().reduce((a, r) => (!a || lastAt(r) > lastAt(a) ? r : a), null); // one at a time: latest activity
+const tests = () => runs.filter((r) => !r.base && !deleted.has(r.id)); // newest first
+const activeId = () => working ?? live.test?.id ?? null; // one at a time: the test being built, else the one on the live phone
 const current = () => runs.find((r) => r.id === openId);
+// A side's walk counts only if it was taken from the commit that side is on now.
+const valid = (r, v) => { const g = r?.flows?.[v]; return g?.nodes?.length && (!r.shas?.[v] || g.sha === r.shas[v]) ? g : null; };
+// A phone may run live only when the worker says its port is serving exactly this run's commit.
+const isLive = (r, v) => !!r.shas?.[v] && (v === 'control' ? live.control === r.shas.control : live.test?.id === r.id && live.test.sha === r.shas.test);
+const liveUrl = (r, v, n) => (isLive(r, v) && r.deployments?.[v] && n.direct !== false
+  ? `${r.deployments[v].replace(/\/$/, '')}${n.route || '/'}${(n.route || '').includes('?') ? '&' : '?'}rf_fresh=1` : null); // rf_fresh: start from a clean phone
+const pendingNote = (r) => (WORKING[r.status] ? `${WORKING[r.status]}…` : r.status === 'failed' ? 'Build failed' : r.walkError ? 'Could not capture the screens' : 'Capturing screens…');
+
+// Before and After are paired by route, so a change that adds or removes a screen keeps the two sides in step.
+function pairs(r) {
+  const c = valid(r, 'control'), t = valid(r, 'test');
+  if (!c) return t ? t.nodes.map((n) => [null, n]) : [];
+  if (!t) return c.nodes.map((n) => [n, null]);
+  const used = new Set(), out = c.nodes.map((n) => { const m = t.nodes.find((x) => x.route === n.route && !used.has(x.id)); if (m) used.add(m.id); return [n, m ?? null]; });
+  for (const m of t.nodes) if (!used.has(m.id)) { // only in the new version: right after the screen walked before it
+    const prev = out.findIndex(([, x]) => x?.id === m.id - 1);
+    out.splice(prev < 0 ? out.length : prev + 1, 0, [null, m]);
+  }
+  return out;
+}
+const at = (ps) => ps[((step % ps.length) + ps.length) % ps.length];
 
 function showStep() {
   if (page === 'home') {
-    const b = base(), g = b?.flows?.control;
-    if (!g?.nodes?.length) { phones.home.message(b?.status === 'walking flows' ? 'Loading the app…' : 'Load an app from the menu'); return; }
-    const i = step % g.nodes.length;
-    preload(g); phones.home.show(pick(g, b.deployments?.control, g.nodes[i]), g.nodes[i].shot);
+    const b = base(), g = valid(b, 'control');
+    if (!g) { phones.home.message(b?.status === 'walking flows' ? 'Loading the app…' : b ? 'Capturing screens…' : 'Load an app from the menu'); return; }
+    preload(g); phones.home.show({ shot: g.nodes[((step % g.nodes.length) + g.nodes.length) % g.nodes.length].shot }); // autoplay loops the pictures
     return;
   }
   const r = current(); if (!r) return;
-  const len = Math.max(1, ...['control', 'test'].map((x) => r.flows?.[x]?.nodes.length ?? 0));
-  for (const [v, ph, cap, tr] of [['control', 'A', 'capA', 'treeA'], ['test', 'B', 'capB', 'treeB']]) {
-    const g = r.flows?.[v];
-    if (!g?.nodes?.length) { phones[ph].message(WORKING[r.status] ? `${WORKING[r.status]}…` : r.status === 'failed' ? 'Build failed' : ''); $(cap).innerHTML = ''; $(tr).innerHTML = ''; continue; }
-    const i = Math.min(step % len, g.nodes.length - 1);
-    const live = v === 'control' || r === activeTest(); // older tests: screenshots only (the live port serves the active one)
-    preload(g); phones[ph].show(live ? pick(g, r.deployments?.[v], g.nodes[i]) : null, g.nodes[i].shot);
-    $(cap).innerHTML = caption(g, i); $(tr).innerHTML = tree(g, g.nodes[i].id, `${r.id}:${v}:${g.nodes.length}`);
-  }
-  document.querySelectorAll('svg.tree g').forEach((el) => (el.onclick = () => { playing = false; syncPlay(); step = Number(el.dataset.i); showStep(); }));
+  const c = valid(r, 'control'), t = valid(r, 'test'), ps = pairs(r), [cn, tn] = ps.length ? at(ps) : [null, null];
+  preload(c); preload(t);
+  // Autoplay shows pictures. Paused, a phone runs the real app at that screen when the worker is serving this commit.
+  const side = (v, n) => ({ url: playing ? null : liveUrl(r, v, n), shot: n.shot });
+  phones.A.show(!c ? { note: pendingNote(r) } : cn ? side('control', cn) : { note: 'Not in the current app' });
+  phones.B.show(t ? (tn ? side('test', tn) : { note: 'Not in this version' })
+    : { url: cn && liveUrl(r, 'test', cn), note: pendingNote(r) }); // built but not walked yet: the live app at the same screen
+  $('capA').innerHTML = c && cn ? caption(c, cn) : ''; $('capB').innerHTML = t && tn ? caption(t, tn) : '';
+  $('treeA').innerHTML = c ? tree(c, cn?.id ?? -1, `${r.id}:control:${c.sha}`) : '';
+  $('treeB').innerHTML = t ? tree(t, tn?.id ?? -1, `${r.id}:test:${t.sha}`) : `<div class="legend">${esc(pendingNote(r))}</div>`;
+  for (const [el, g, k] of [[$('treeA'), c, 0], [$('treeB'), t, 1]]) el.querySelectorAll('svg.tree g').forEach((node) => (node.onclick = () => {
+    const i = ps.findIndex((p) => p[k]?.id === g.nodes[Number(node.dataset.i)].id);
+    if (i >= 0) { step = i; pause(); }
+  }));
 }
 
-let pendingCard = null; // a test just added here, shown until the worker reports it
+let pendingCard = null, sure = null; // a test just added here, shown until the worker reports it; a delete awaiting its second click
 function renderList() {
-  const ts = tests(), act = pendingCard ? null : activeTest();
+  const ts = tests(), act = pendingCard ? null : activeId();
   if (pendingCard && ts.some((r) => !pendingCard.before.has(r.id))) pendingCard = null;
   const pending = pendingCard ? `<div class="test active"><div class="t">${esc(pendingCard.text)}</div><div class="pills"><span class="pill active">Active</span><span class="pill work">Queued</span></div></div>` : '';
-  $('list').innerHTML = pending + (ts.length ? ts.map((r) => { const [cls, txt] = STATUS(r.status), on = r === act;
-    return `<a class="test ${on ? 'active' : ''}" href="#/test/${esc(r.id)}"><div class="t">${esc(r.change)}</div>
-      <div class="pills">${on ? '<span class="pill active">Active</span>' : ''}<span class="pill ${cls}">${esc(txt)}</span></div></a>`; }).join('')
+  $('list').innerHTML = pending + (ts.length ? ts.map((r) => { const [cls, txt] = STATUS(r.status), on = r.id === act;
+    return `<a class="test ${on ? 'active' : ''}" href="#/test/${esc(r.id)}"><button class="x ${sure === r.id ? 'sure' : ''}" data-del="${esc(r.id)}" title="Delete this test">${sure === r.id ? 'Delete?' : '×'}</button>
+      <div class="t">${esc(r.change)}</div><div class="pills">${on ? '<span class="pill active">Active</span>' : ''}<span class="pill ${cls}">${esc(txt)}</span></div></a>`; }).join('')
     : (pending ? '' : '<div class="mut small">No tests yet. Add one above.</div>'));
+  $('list').querySelectorAll('.x').forEach((b) => (b.onclick = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const id = b.dataset.del;
+    if (sure !== id) { sure = id; setTimeout(() => { if (sure === id) { sure = null; renderList(); } }, 3000); } // second click within 3s deletes
+    else { sure = null; deleted.add(id); send({ type: 'delete', id }, $('msg')); }
+    renderList();
+  }));
 }
 
 function renderTest() {
   const r = current(); if (!r) return;
   $('tq').textContent = `“${r.change}”`;
-  const done = new Set(r.log.map((l) => l.step)), now = NOW[r.status], [cls, txt] = STATUS(r.status);
-  $('tsteps').innerHTML = (r === activeTest() ? '<span class="pill active">Active</span> ' : '')
-    + STAGES.map(([k, l]) => `<span class="${k === now ? 'now' : done.has(k) ? 'done' : ''}">${done.has(k) && k !== now ? '✓ ' : ''}${l}</span>`).join('') + ` <span class="pill ${cls}">${esc(txt)}</span>`;
+  const [cls, txt] = STATUS(r.status);
+  $('tsteps').innerHTML = `${r.id === activeId() ? '<span class="pill active">Active</span>' : ''}<span class="pill ${cls}">${esc(txt)}</span>`;
   const busy = !!WORKING[r.status], published = r.status === 'published';
   $('fb').disabled = $('revise').disabled = busy || published; $('publish').disabled = busy || published;
   $('fbLabel').textContent = busy ? `${WORKING[r.status]}…` : published ? 'Published' : 'Feedback';
@@ -365,25 +406,40 @@ function route() {
   showStep();
 }
 addEventListener('hashchange', route);
-$('play').onclick = () => { playing = !playing; syncPlay(); showStep(); };
-$('prev').onclick = () => { playing = false; syncPlay(); step = Math.max(0, step - 1); showStep(); };
-$('next').onclick = () => { playing = false; syncPlay(); step++; showStep(); };
-setInterval(() => { if (playing && load.started) { step++; showStep(); } }, 2200);
+// Pausing or stepping means "let me use it": ask the worker to put this test on the live phone if it isn't already.
+let asked = null;
+function pause() {
+  playing = false; syncPlay(); showStep();
+  const r = current();
+  if (!r?.shas?.test || isLive(r, 'test') || asked === r.id + r.shas.test) return;
+  asked = r.id + r.shas.test;
+  fetch('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'activate', id: r.id }) }).then(load, () => {});
+}
+$('play').onclick = () => { if (playing) pause(); else { playing = true; syncPlay(); showStep(); } };
+$('prev').onclick = () => { step--; pause(); };
+$('next').onclick = () => { step++; pause(); };
+setInterval(() => { if (playing && runs.length) { step++; showStep(); } }, 2200);
 
 async function load() {
-  try {
-    const j = await (await fetch('/api/runs', { cache: 'no-store' })).json();
-    if (j.waking) { phones.home.message('Waking the Droid worker in its Vercel Sandbox…'); return; }
-    runs = j.runs;
-  } catch { return; }
+  let j;
+  try { j = await (await fetch('/api/runs', { cache: 'no-store' })).json(); } catch { $('net').textContent = 'Offline. Retrying…'; return; }
+  if (j.waking) { // keep showing the last known state; pictures come from the CDN meanwhile
+    $('net').textContent = 'Waking the worker…'; live = { control: null, test: null }; working = null;
+    if (!runs.length) phones.home.message('Waking the Droid worker in its Vercel Sandbox…');
+  } else {
+    $('net').textContent = ''; runs = j.runs; live = j.live ?? { control: null, test: null }; working = j.working ?? null;
+    for (const id of deleted) if (!runs.some((r) => r.id === id)) deleted.delete(id);
+    try { localStorage.setItem('rf-runs', JSON.stringify(runs)); } catch {}
+  }
   if (base()?.repo) $('repoName').textContent = base().repo.split('/')[1];
   // the test this browser just created opens itself once Droid is done
   if (watching) { const mine = tests().find((r) => !watching.has(r.id)); if (mine && !WORKING[mine.status]) { watching = null; location.hash = `#/test/${mine.id}`; } }
   renderList();
   if (page === 'test') renderTest();
-  if (!load.started) { load.started = true; route(); }
+  showStep(); // statuses, walks and the live state change under us; showing the same thing again is a no-op
 }
 setInterval(load, 2000);
+route(); renderList();
 load();
 </script>
 </body>

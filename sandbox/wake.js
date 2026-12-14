@@ -3,7 +3,10 @@
 import { Sandbox } from '@vercel/sandbox';
 
 const NAME = 'rf-worker2', API_PORT = 3002;
-const SECRETS = ['FACTORY_API_KEY', 'GH_TOKEN', 'VERCEL_SCOPE', 'SENTRY_DSN', 'POSTHOG_PROJECT_ID', 'POSTHOG_PROJECT_API_KEY', 'POSTHOG_PERSONAL_API_KEY'];
+const SECRETS = ['WORKER_TOKEN', 'FACTORY_API_KEY', 'GH_TOKEN', 'VERCEL_SCOPE', 'SENTRY_DSN', 'POSTHOG_PROJECT_ID', 'POSTHOG_PROJECT_API_KEY', 'POSTHOG_PERSONAL_API_KEY'];
+
+// The worker's port is public, so its API only answers requests carrying this shared secret.
+export const auth = () => (process.env.WORKER_TOKEN ? { 'x-worker-token': process.env.WORKER_TOKEN } : {});
 
 // URL of the worker's API if it's up right now (no resume, no side effects).
 export async function workerUrl() {
@@ -32,7 +35,7 @@ export async function wake() {
 // Wait for the worker's API to answer (first wake includes setup: droid, npm, Chromium).
 export async function ready(api, ms = 8000) {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((ok) => setTimeout(ok, 500))) {
-    try { const r = await fetch(`${api}/runs`, { signal: AbortSignal.timeout(1500) }); if (r.ok) return true; } catch {}
+    try { const r = await fetch(`${api}/runs`, { headers: auth(), signal: AbortSignal.timeout(1500) }); if (r.ok) return true; } catch {}
   }
   return false;
 }

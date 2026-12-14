@@ -5,20 +5,20 @@
 // from both; `evaluate` scores them on the metrics in METRICS.md.
 // Every step appends to runs/<id>.json so the loop is resumable and auditable.
 import { Sentry } from './instrument.mjs'; // first, so it wraps everything below
-import { execFileSync, execFile, spawn } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, lstatSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync, renameSync } from 'node:fs';
 import { join, resolve, basename, extname } from 'node:path';
 
 for (const f of ['.env', '.env.local']) try { process.loadEnvFile(new URL(f, import.meta.url)); } catch {}
 const env = process.env;
 let APP_DIR = resolve(env.APP_DIR || './app'); // switched per run by useRepo()
-let PROJECT = env.VERCEL_PROJECT || basename(APP_DIR).toLowerCase();
 const APPS = new URL('./apps/', import.meta.url).pathname;
 const PH_HOST = env.POSTHOG_HOST || 'https://us.posthog.com';
 const PH_INGEST = env.POSTHOG_INGEST_HOST || 'https://us.i.posthog.com';
-const RUNS = new URL('./runs/', import.meta.url).pathname;
+const RUNS = env.RUNS_DIR ? resolve(env.RUNS_DIR) + '/' : new URL('./runs/', import.meta.url).pathname;
+const SHOTS = join(RUNS, '.shots'), BUILDS = join(RUNS, '.builds');
 const DAY = 86400e3;
 mkdirSync(RUNS, { recursive: true });
 
@@ -27,17 +27,21 @@ const sh = (cmd, args, cwd = APP_DIR) =>
 const need = (v, name) => { if (!v) throw new Error(`set ${name}`); return v; };
 const load = (id) => JSON.parse(readFileSync(join(RUNS, `${need(id, 'run id')}.json`), 'utf8'));
 const save = (run) => {
-  writeFileSync(join(RUNS, `${run.id}.json`), JSON.stringify(run, null, 2) + '\n');
-  const ids = readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5)).sort();
-  writeFileSync(join(RUNS, 'index.json'), JSON.stringify(ids) + '\n'); // static fallback for the dashboard
-  return run; // the worker's /runs endpoint serves these files to the dashboard
+  const f = join(RUNS, `${run.id}.json`);
+  writeFileSync(`${f}.tmp`, JSON.stringify(run, null, 2) + '\n'); renameSync(`${f}.tmp`, f); // atomic: a crash can't leave half a file
+  return run;
 };
-const uploads = new Set();
+// Read-modify-write in one synchronous step. Anything that writes after an await goes through this, so a walk or
+// review finishing in the background is never overwritten by a stale copy.
+const update = (id, fn) => { const run = load(id); fn(run); return save(run); };
+const runIds = () => readdirSync(RUNS).filter((f) => /^[^.].*\.json$/.test(f) && f !== 'index.json').map((f) => f.slice(0, -5));
+const allRuns = () => runIds().flatMap((id) => { try { return [load(id)]; } catch { return []; } }); // one unreadable file doesn't take the list down
 const log = (run, step, data) => { run.log.push({ at: new Date().toISOString(), step, ...data }); return save(run); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const shA = async (cmd, args, cwd = APP_DIR, opts = {}) => (await promisify(execFile)(cmd, args, { cwd, maxBuffer: 64e6, ...opts })).stdout.trim();
 const droidA = (prompt, auto, cwd = APP_DIR) => shA('droid', ['exec', '--cwd', cwd, ...(auto ? ['--auto', auto] : []), prompt], cwd);
-const droid = (prompt, auto, cwd = APP_DIR) => sh('droid', ['exec', '--cwd', cwd, '-r', env.DROID_REASONING || 'low', ...(auto ? ['--auto', auto] : []), prompt], cwd);
+// Async, so the worker keeps answering the dashboard while Droid works.
+const droid = (prompt, auto, cwd = APP_DIR) => shA('droid', ['exec', '--cwd', cwd, '-r', env.DROID_REASONING || 'low', ...(auto ? ['--auto', auto] : []), prompt], cwd);
 
 // Last top-level {...} block in Droid's text output.
 function lastJson(text) {
@@ -61,176 +65,155 @@ function findClose(t, start) {
 }
 
 // GitHub repo (owner/name) → the local checkout the factory works in.
-function useRepo(repo) {
-  if (!repo) return; // CLI fallback: APP_DIR from env
-  need(/^[\w.-]+\/[\w.-]+$/.test(repo), 'repo as owner/name');
-  APP_DIR = join(APPS, repo.replace('/', '__'));
-  PROJECT = env.VERCEL_PROJECT || slug(repo.split('/')[1]);
+const appDir = (repo) => (repo ? join(APPS, repo.replace('/', '__')) : APP_DIR);
+// Anything that talks to GitHub is async with a timeout and never prompts: a stalled network must not freeze the worker.
+const gitNet = (args, app = APP_DIR, ms = 45000) => shA('git', args, app, { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeout: ms });
+const fetchMain = (app) => gitNet(['fetch', '-q', 'origin', 'main'], app).catch((e) => console.error('fetch failed, using the refs already here:', (e.stderr || e.message).trim().slice(-120)));
+async function useRepo(repo) {
+  if (!repo) { if (!existsSync(APP_DIR)) throw new Error('load an app first'); return; } // CLI fallback: APP_DIR from env
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('repo should be owner/name');
+  APP_DIR = appDir(repo);
   mkdirSync(APPS, { recursive: true });
-  if (!existsSync(APP_DIR)) sh('git', ['clone', '-q', `https://github.com/${repo}.git`, APP_DIR], APPS); // auth: gh helper locally, GH_TOKEN helper in the sandbox
-  else sh('git', ['fetch', '-q', 'origin']);
-  if (!existsSync(join(APP_DIR, 'node_modules'))) sh('npm', ['install', '--silent', '--no-audit', '--no-fund']);
+  if (!existsSync(join(APP_DIR, '.git'))) { rmSync(APP_DIR, { recursive: true, force: true }); await gitNet(['clone', '-q', `https://github.com/${repo}.git`, APP_DIR], APPS, 120000); } // auth: gh helper locally, GH_TOKEN helper in the sandbox
+  else await fetchMain(APP_DIR);
+  if (!existsSync(join(APP_DIR, 'node_modules'))) await shA('npm', ['install', '--silent', '--no-audit', '--no-fund'], APP_DIR);
+}
+const revOf = (ref, app = APP_DIR) => { try { return sh('git', ['rev-parse', '-q', '--verify', ref], app); } catch { return null; } };
+
+// ---------- builds: one static export per commit ----------
+// The walker and the live phones both read the same folder, so a screenshot and a live phone can't disagree
+// about which code they show, and every walk is stamped with the commit it was taken from.
+const queueOn = (lock) => (fn) => { const p = lock.tail.then(() => fn()); lock.tail = p.catch(() => {}); return p; };
+const building = queueOn({ tail: Promise.resolve() }), reviewing = queueOn({ tail: Promise.resolve() }); // one checkout each
+
+// A detached checkout of one commit next to the app, so builds and reviews never touch the tree Droid edits.
+async function checkoutAt(app, sha, name, deps = true) {
+  const wt = join(RUNS, `.wt-${basename(app)}-${name}`);
+  if (existsSync(wt)) { sh('git', ['checkout', '-q', '--force', '--detach', sha], wt); sh('git', ['clean', '-qfd', '-e', 'node_modules', '-e', '.rf-deps'], wt); }
+  else { sh('git', ['worktree', 'prune'], app); sh('git', ['worktree', 'add', '-q', '--force', '--detach', wt, sha], app); }
+  if (!deps) return wt;
+  // node_modules has to be real files inside the checkout: through a symlink Expo Router resolves the app's screens
+  // in the main checkout and builds whatever branch that is on. Hard links are fast and take no extra disk.
+  // A commit that changes the lockfile gets its own install.
+  const lock = (ref) => revOf(`${ref}:package-lock.json`, app) ?? 'none';
+  const want = lock(sha) === lock('origin/main') ? 'main' : lock(sha), nm = join(wt, 'node_modules'), mark = join(wt, '.rf-deps');
+  if (!existsSync(nm) || !existsSync(mark) || readFileSync(mark, 'utf8') !== want) {
+    rmSync(nm, { recursive: true, force: true });
+    if (want === 'main') await shA('cp', ['-al', join(app, 'node_modules'), nm], wt);
+    else await shA('npm', ['ci', '--silent', '--no-audit', '--no-fund'], wt);
+    writeFileSync(mark, want);
+  }
+  return wt;
 }
 
-// Expo web export on this machine: much faster than a remote Vercel build, and the walk can start
-// before the upload finishes. Static output ('single') is forced for the build only; app.json is restored.
-async function buildWeb(dir, run, variant) {
-  const out = join(RUNS, `.web-${run.id}-${variant}`), site = join(out, '.vercel', 'output', 'static'); // Build Output API layout
-  rmSync(out, { recursive: true, force: true });
-  const appJson = join(dir, 'app.json'), orig = existsSync(appJson) ? readFileSync(appJson, 'utf8') : null;
-  const conf = orig && JSON.parse(orig);
-  if (conf?.expo?.web?.output && conf.expo.web.output !== 'single') { conf.expo.web.output = 'single'; writeFileSync(appJson, JSON.stringify(conf, null, 2)); }
+const buildPath = (app, sha, variant) => join(BUILDS, basename(app), `${sha}-${variant}`);
+// Export a commit once; asking again for the same commit returns the same folder.
+const buildFor = (app, sha, variant, experiment) => building(async () => {
+  const dir = buildPath(app, sha, variant), tmp = `${dir}.tmp`;
+  if (existsSync(join(dir, '.done'))) return dir;
+  const wt = await checkoutAt(app, sha, 'build');
+  rmSync(tmp, { recursive: true, force: true }); mkdirSync(join(BUILDS, basename(app)), { recursive: true });
+  // Static output is forced for this build only; the checkout is reset before its next use.
+  const appJson = join(wt, 'app.json');
   try {
-    // --clear: checkouts share one build folder and Metro's file cache misses changes between commits
-    await shA('npx', ['expo', 'export', '-p', 'web', '--clear', '--output-dir', site], dir,
-      { env: { ...env, CI: '1', EXPO_PUBLIC_VARIANT: variant, EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
-  } finally { if (orig) writeFileSync(appJson, orig); }
-  writeFileSync(join(out, '.vercel', 'output', 'config.json'),
-    JSON.stringify({ version: 3, routes: [{ handle: 'filesystem' }, { src: '/(.*)', dest: '/index.html' }] }));
-  return { out, site };
-}
+    const conf = JSON.parse(readFileSync(appJson, 'utf8'));
+    if (conf.expo?.web?.output && conf.expo.web.output !== 'single') { conf.expo.web.output = 'single'; writeFileSync(appJson, JSON.stringify(conf, null, 2)); }
+  } catch {} // no app.json, or not plain JSON: export with the app's own settings
+  await shA('npx', ['expo', 'export', '-p', 'web', '--clear', '--output-dir', tmp], wt,
+    { env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: variant, EXPO_PUBLIC_EXPERIMENT_ID: experiment } });
+  if (!existsSync(join(tmp, 'index.html'))) throw new Error('expo export produced no index.html');
+  rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir); writeFileSync(join(dir, '.done'), sha);
+  return dir;
+});
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
   '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.jpg': 'image/jpeg' };
-// Static server with SPA fallback. root() is read per request so a hosted port can switch builds in place.
+// The dashboard opens live screens with ?rf_fresh=1 so the app starts from a clean phone each time; without it,
+// finishing onboarding once in a live phone would redirect every later onboarding screen to home.
+const FRESH = '<script>if(/[?&]rf_fresh=/.test(location.search))try{localStorage.clear();sessionStorage.clear()}catch(e){}</script>';
+// Static server with SPA fallback. root() is read per request, so a public port can switch builds in place.
 function serveRoot(root, port = 0, hostname = port ? '0.0.0.0' : '127.0.0.1') {
-  return new Promise((ok) => {
+  return new Promise((ok, fail) => {
     const srv = createServer((req, res) => {
-      const dir = root();
-      let f = join(dir, decodeURIComponent(new URL(req.url, 'http://x').pathname));
-      if (!f.startsWith(dir) || !existsSync(f) || statSync(f).isDirectory()) f = join(dir, 'index.html');
-      res.writeHead(200, { 'Content-Type': TYPES[extname(f)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
-      res.end(readFileSync(f));
+      try {
+        const dir = root();
+        if (!dir) { res.writeHead(503, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('Nothing is live here yet.'); }
+        const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+        let f = join(dir, path);
+        if (!f.startsWith(dir) || !existsSync(f) || statSync(f).isDirectory()) f = join(dir, 'index.html');
+        const html = extname(f) === '.html', hashed = /^\/(_expo|assets)\//.test(path); // Expo content-hashes these
+        res.writeHead(200, { 'Content-Type': MIME[extname(f)] ?? 'application/octet-stream',
+          'Cache-Control': !html && hashed ? 'public, max-age=31536000, immutable' : 'no-store' });
+        res.end(html ? readFileSync(f, 'utf8').replace(/<head[^>]*>/i, (m) => m + FRESH) : readFileSync(f));
+      } catch { res.writeHead(400); res.end(); }
     });
+    srv.once('error', fail);
     srv.listen(port, hostname, () => ok({ url: `http://127.0.0.1:${srv.address().port}/`, close: () => srv.close() }));
   });
 }
-const serve = (dir) => serveRoot(() => dir); // throwaway local server for the walker
 
-// Upload the prebuilt output; Vercel serves it without building anything.
-async function deployStatic(dir) {
-  const scope = env.VERCEL_SCOPE ? ['--scope', env.VERCEL_SCOPE] : [];
-  try { await shA('vercel', ['project', 'inspect', PROJECT, ...scope], dir); }
-  catch { await shA('vercel', ['project', 'add', PROJECT, ...scope], dir); } // first deploy of this app
-  const out = await shA('vercel', ['deploy', dir, '--prebuilt', '--yes', '--project', PROJECT, ...scope], dir);
-  await unprotect();
-  try { return JSON.parse(out).deployment.url; } catch { return out.match(/https:\/\/\S+\.vercel\.app/)?.[0]; }
+// The two public ports and what each serves right now. Only the worker binds them.
+const PORTS = { control: Number(env.PORT_CONTROL || 3000), test: Number(env.PORT_TEST || 3001) };
+const live = { control: null, test: null }; // { sha, dir, id }
+let serving = false;
+function host(variant, dir, sha, id = null) {
+  if (!serving) return;
+  live[variant] = dir ? { sha, dir, id } : null;
+  writeFileSync(join(RUNS, '.live.json'), JSON.stringify({ test: live.test?.id ?? null }));
 }
+const publicUrl = (variant) => env[`SANDBOX_URL_${variant.toUpperCase()}`] ?? `http://localhost:${PORTS[variant]}`;
+const liveState = () => ({ control: live.control?.sha ?? null, test: live.test ? { id: live.test.id, sha: live.test.sha } : null });
 
-// Variant URLs must open signed out and inside iframes, so turn off Vercel Authentication.
-async function unprotect() {
-  const child = execFile('vercel', ['api', `/v9/projects/${PROJECT}${env.VERCEL_SCOPE ? `?slug=${env.VERCEL_SCOPE}` : ''}`, '-X', 'PATCH', '--input', '-']);
-  child.stdin.end('{"ssoProtection":null}');
-  await new Promise((ok) => child.on('close', ok));
-}
-
-// Walk one version; screenshots stay on the worker and are served from its /shots route.
-async function walk(run, variant, url) {
+// Walk a build and keep its screenshots under the run. The result carries the commit it shows.
+async function walkBuild(id, variant, dir, sha) {
   const { crawl } = await import('./crawl.mjs');
-  const rel = `${run.id}/${variant}/${Date.now()}`, dir = join(RUNS, '.shots', rel);
-  const g = await crawl(url, dir);
-  for (const n of g.nodes) n.shot = `${env.SANDBOX_URL_API ?? ''}/shots/${rel}/${n.shot}`;
-  return g;
+  const rel = `${id}/${variant}/${sha.slice(0, 12)}-${Date.now()}`, local = await serveRoot(() => dir);
+  try {
+    const g = await crawl(local.url, join(SHOTS, rel));
+    for (const n of g.nodes) n.shot = `${rel}/${n.shot}`; // relative; the dashboard asks /api/shot for it
+    return { ...g, sha, at: new Date().toISOString() };
+  } finally { local.close(); }
 }
 
-// Build, walk locally (tree + fallback screenshots right away) and upload the build so the phones run it live.
-// In the Sandbox the phones point straight at the worker's public ports; no upload, no Vercel login needed.
-const PORTS = { control: 3000, test: 3001 }, hosted = {};
-function host(variant, site) {
-  const url = env[`SANDBOX_URL_${variant.toUpperCase()}`];
-  if (!url) return null;
-  if (!hosted[variant]) { hosted[variant] = { site }; serveRoot(() => hosted[variant].site, PORTS[variant]); }
-  hosted[variant].site = site;
-  return url;
+// Bring one side of a run to a commit: build it (once per commit), put it on its public port, walk it.
+// A run's flow for a side is valid only while flows[side].sha === shas[side]; nothing else marks staleness.
+async function ship(id, variant, sha, app, { background = false, goLive = true } = {}) {
+  const dir = await buildFor(app, sha, variant, variant === 'control' ? 'base' : id);
+  if (goLive) host(variant, dir, sha, variant === 'test' ? id : null);
+  const run = update(id, (r) => { r.shas = { ...r.shas, [variant]: sha }; r.deployments = { ...r.deployments, [variant]: publicUrl(variant) }; delete r.walkError; });
+  if (run.flows?.[variant]?.sha === sha) return; // this commit is already walked
+  const walkIt = async () => {
+    const g = await walkBuild(id, variant, dir, sha).catch(() => walkBuild(id, variant, dir, sha)); // one retry
+    update(id, (r) => { if (r.shas?.[variant] === sha) r.flows = { ...r.flows, [variant]: g }; }); // a newer round's walk wins
+  };
+  if (!background) return walkIt();
+  walkIt().catch((e) => {
+    console.error(`walk of ${id} failed:`, e.message);
+    try { update(id, (r) => { if (r.shas?.[variant] === sha) r.walkError = e.message.slice(0, 200); }); } catch {} // run deleted meanwhile
+  });
 }
-
-// Sandbox: the active test runs on an Expo dev server over its checkout, so the walk skips the export.
-// Started non-interactively it doesn't pick up file changes, so it restarts whenever the checkout moves to a new commit.
-let dev = null;
-async function devServer(dir, run) {
-  const sha = sh('git', ['rev-parse', 'HEAD'], dir);
-  if (!dev || dev.dir !== dir || dev.sha !== sha) {
-    if (dev && dev.proc.exitCode === null) { dev.proc.kill(); await new Promise((ok) => dev.proc.once('exit', ok).once('error', ok)); } // don't wait on one that already exited
-    const proc = spawn('npx', ['expo', 'start', '--web', '--no-dev', '--minify', '--clear', '--port', String(PORTS.test)], { cwd: dir, stdio: 'ignore', // no dev overlay
-      env: { ...env, CI: '1', EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_VARIANT: 'test', EXPO_PUBLIC_EXPERIMENT_ID: run.id } });
-    dev = { dir, proc, sha };
-  }
-  for (let i = 0; i < 90; i++) { // first bundle takes a few seconds
-    try {
-      const res = await fetch(`http://127.0.0.1:${PORTS.test}/`, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) { // also build the client bundle now, so the phone's first load isn't the one waiting for it
-        for (const src of (await res.text()).match(/src="(\/[^"]+\.js)"/g) ?? []) await fetch(`http://127.0.0.1:${PORTS.test}${src.slice(5, -1)}`).catch(() => {});
-        return;
-      }
-    } catch {}
-    await new Promise((ok) => setTimeout(ok, 1000));
-  }
-  throw new Error('Expo dev server did not start');
-}
-
-async function ship(run, variant, dir) {
-  if (variant === 'test' && env.SANDBOX_URL_TEST) {
-    await devServer(dir, run);
-    run.deployments = { ...run.deployments, test: env.SANDBOX_URL_TEST };
-    // Cached walk: the phones run the new code live right away, so show the last known flow (this test's previous
-    // round, else the base's) and refresh it from a real walk in the background.
-    const cached = run.flows?.test ?? run.flows?.control;
-    if (cached) {
-      run.flows = { ...run.flows, test: { ...cached, stale: true } };
-      const at = run.log.at(-1)?.at;
-      walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`).then((g) => {
-        const latest = load(run.id);
-        if (latest.log.findLast((l) => l.step === 'build')?.at > at) return; // a newer round started; its walk wins
-        latest.flows = { ...latest.flows, test: g }; save(latest);
-      }, (e) => console.error('background walk failed:', e.message));
-      return save(run);
-    }
-    run.flows = { ...run.flows, test: await walk(run, 'test', `http://127.0.0.1:${PORTS.test}/`) };
-    return save(run);
-  }
-  const { out, site } = await buildWeb(dir, run, variant), local = await serve(site);
-  const sandboxUrl = host(variant, site);
-  const deployed = sandboxUrl ? Promise.resolve(sandboxUrl) : deployStatic(out); // laptop: prebuilt upload (~15s)
-  try { run.flows = { ...run.flows, [variant]: await walk(run, variant, local.url) }; run.builds = { ...run.builds, [variant]: out }; save(run); }
-  finally { local.close(); }
-  run.deployments = { ...run.deployments, [variant]: await deployed };
-  save(run);
-}
-
-// A detached checkout next to the app for building, so builds never touch the tree Droid and the reviewer use.
-function buildDir(ref, name) {
-  const wt = join(RUNS, `.wt-${basename(APP_DIR)}-${name}`);
-  const sha = sh('git', ['rev-parse', ref]); // resolve in the app repo: inside the worktree "HEAD" would mean its own old commit
-  if (!existsSync(wt)) sh('git', ['worktree', 'add', '-q', '--detach', wt, sha]);
-  else sh('git', ['checkout', '-q', '--force', '--detach', sha], wt);
-  // A real node_modules, hard-linked (fast, no extra disk). A symlink makes Expo Router resolve the app's screens
-  // through it into the main checkout, so every build would compile whatever branch that checkout is on.
-  const nm = join(wt, 'node_modules');
-  if (existsSync(nm) && lstatSync(nm).isSymbolicLink()) unlinkSync(nm);
-  if (!existsSync(nm)) sh('cp', ['-al', join(APP_DIR, 'node_modules'), nm], wt);
-  return wt;
-}
-const controlDir = () => { sh('git', ['fetch', '-q', 'origin', 'main']); return buildDir('origin/main', 'control'); };
 
 // Factory Primitives validation: does the Droid-built artifact do what was asked without breaking measurement?
-async function validate(run) {
-  const grep = (word, ref = 'HEAD') => { try { return !!sh('git', ['grep', '-l', word, ref, '--', ':!node_modules']); } catch { return false; } };
+// Runs in its own checkout of the commit, so a later request switching branches can't change what gets reviewed.
+const validate = (run, sha, app) => reviewing(async () => {
+  const grep = (word, ref) => { try { return !!sh('git', ['grep', '-l', word, ref, '--', ':!node_modules'], app); } catch { return false; } };
   const tracked = ['onboarding_step_viewed', 'onboarding_completed'].filter((w) => grep(w, 'origin/main'));
   const events = tracked.length // only applies once the app sends analytics events
-    ? { name: 'Analytics events still in code', pass: tracked.every((w) => grep(w)) }
+    ? { name: 'Analytics events still in code', pass: tracked.every((w) => grep(w, sha)) }
     : { name: 'Analytics events (app has none yet)', pass: true, note: 'skipped' };
   let review;
-  const ask = (prompt) => droidA(prompt).catch(() => droidA(prompt)); // one retry: transient start-up failures happen
   try {
-    review = lastJson(await ask(`You are reviewing a change on this branch (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
+    const wt = await checkoutAt(app, sha, 'review', false);
+    const ask = (prompt) => droidA(prompt, undefined, wt).catch(() => droidA(prompt, undefined, wt)); // one retry: transient start-up failures happen
+    review = lastJson(await ask(`You are reviewing the change in this checkout (compare with \`git diff origin/main...HEAD\`; if origin/main is missing use the full tree).
 The developer asked for: "${run.change}"${(() => { const fb = run.log.filter((l) => l.step === 'build' && l.feedback).map((l) => `"${l.feedback}"`);
   return fb.length ? `\nThen gave this feedback, in order (later feedback overrides earlier wording): ${fb.join(', ')}` : ''; })()}
 Check: (1) the diff implements that request as amended by the feedback; (2) nothing outside the request changed behavior; (3) if origin/main sends onboarding analytics events (onboarding_step_viewed, onboarding_completed), they still fire correctly; if it sends none, mark this check passed with note "not applicable". Do not edit files.
 Reply with only JSON: {"pass": true|false, "checks": [{"name": "...", "pass": true|false, "note": "..."}]}`));
   } catch (e) { review = { pass: false, checks: [{ name: 'Droid review', pass: false, note: `review didn't run: ${(e.stderr || e.message).trim().split('\n').slice(-3).join(' ').slice(-300)}` }] }; }
-  const checks = [events, ...(review.checks ?? [])];
+  const checks = [{ name: 'Expo web build', pass: true }, events, ...(review.checks ?? [])];
   return { pass: checks.every((c) => c.pass), checks };
-}
+});
 
 // ---------- statistics ----------
 export function ztest(n1, k1, n2, k2) {
@@ -395,68 +378,119 @@ async function phRows(id) {
 }
 
 // ---------- commands ----------
+let current = null; // the job the worker is on: { type, id }
+
+const tipOf = (branch, app = APP_DIR) => revOf(`refs/heads/${branch}`, app) ?? revOf(`refs/remotes/origin/${branch}`, app); // local first: a push may have failed
+const WORKING = ['requested', 'building', 'validating', 'walking flows', 'deploying'];
+
 async function start({ workflow = 'onboarding', change, repo }) {
-  need(change, 'request <workflow> "<what you want, in plain text>"');
-  const name = slug(change.split(/\s+/).slice(0, 5).join(' '));
-  const id = `${new Date().toISOString().slice(5, 10)}-${name}`;
+  if (!change) throw new Error('request <workflow> "<what you want, in plain text>"');
+  await useRepo(repo);
+  // The id names the branch too, so it must be new in both places: a reused branch would stack this test on an old one.
+  const taken = (id) => existsSync(join(RUNS, `${id}.json`)) || !!tipOf(`exp/${id}`);
+  const stem = `${new Date().toISOString().slice(5, 10)}-${slug(change.split(/\s+/).slice(0, 5).join(' '))}`;
+  let id = stem;
+  for (let n = 2; taken(id); n++) id = `${stem.slice(0, 56)}-${n}`;
   const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null; // reuse the walked base as control
-  const same = base?.flows?.control && (base.repo ?? null) === (repo ?? null);
-  const run = save({ id, repo: repo ?? null, workflow, branch: `exp/${id}`, name, change, status: 'requested', sim: SIM_DEFAULT, log: [],
-    ...(same && { builds: { control: base.builds?.control }, deployments: { control: base.deployments?.control }, flows: { control: base.flows.control } }) });
-  log(run, 'request', { change, repo });
+  const same = base?.flows?.control?.sha && base.flows.control.sha === base.shas?.control && (base.repo ?? null) === (repo ?? null);
+  save({ id, repo: repo ?? null, workflow, branch: `exp/${id}`, name: id.slice(6), change, status: 'requested', sim: SIM_DEFAULT,
+    log: [{ at: new Date().toISOString(), step: 'request', change, repo }],
+    ...(same && { shas: { control: base.shas.control }, deployments: { control: base.deployments.control }, flows: { control: base.flows.control } }) });
+  if (current) current.id = id;
   await cmds.iterate(id);
 }
 
+// Bring a test's build and screenshots back in line with its branch (after a restart, or on demand).
+// With finish, also complete a round that was interrupted after Droid had committed.
+async function refresh(id, finish = false) {
+  const run = load(id);
+  if (run.base) return;
+  await useRepo(run.repo);
+  if (!revOf(`refs/heads/${run.branch}`)) await gitNet(['fetch', '-q', 'origin', run.branch]).catch(() => {}); // a fresh worker only has what's on GitHub
+  const app = APP_DIR, tip = tipOf(run.branch);
+  if (!tip) throw new Error(`branch ${run.branch} is gone`);
+  const base = existsSync(join(RUNS, 'base.json')) ? load('base') : null;
+  if (!run.shas?.control && base?.shas?.control && base.flows?.control?.sha === base.shas.control && (base.repo ?? null) === (run.repo ?? null))
+    update(id, (r) => { r.shas = { ...r.shas, control: base.shas.control }; r.deployments = { ...r.deployments, control: base.deployments.control }; r.flows = { ...r.flows, control: base.flows.control }; });
+  await ship(id, 'test', tip, app, { goLive: false });
+  if (finish) update(id, (r) => { r.status = 'in review'; r.log.push({ at: new Date().toISOString(), step: 'iterate', sha: tip, recovered: true }); });
+}
+
+// Put a test (and its control) on the public ports. Instant: its build already exists.
+function activate(id) {
+  const r = load(id), app = appDir(r.repo);
+  if (!r.shas?.test || !existsSync(join(buildPath(app, r.shas.test, 'test'), '.done'))) return false;
+  if (r.shas.control && live.control?.sha !== r.shas.control && existsSync(join(buildPath(app, r.shas.control, 'control'), '.done')))
+    host('control', buildPath(app, r.shas.control, 'control'), r.shas.control);
+  host('test', buildPath(app, r.shas.test, 'test'), r.shas.test, id);
+  return true;
+}
+
+// Delete a test: its record, screenshots and any build nothing else uses. Its branch stays in the app's repo.
+function remove(id) {
+  if (load(id).base) throw new Error("the base app can't be deleted");
+  for (const f of [`${id}.json`, `${id}.events.jsonl`]) rmSync(join(RUNS, f), { force: true });
+  rmSync(join(SHOTS, id), { recursive: true, force: true });
+  if (live.test?.id === id) host('test', null);
+  const keep = new Set([...allRuns().flatMap((r) => Object.entries(r.shas ?? {})), ['control', live.control?.sha], ['test', live.test?.sha]].map(([v, sha]) => `${sha}-${v}`));
+  for (const app of existsSync(BUILDS) ? readdirSync(BUILDS) : [])
+    for (const d of readdirSync(join(BUILDS, app))) if (!keep.has(d.replace(/\.tmp$/, ''))) rmSync(join(BUILDS, app, d), { recursive: true, force: true });
+}
+
 const cmds = {
-  // The app as it is today (main of the repo, or any URL): build, walk, deploy. Every run starts from this.
+  // The app as it is today (main of the repo): build, walk, put it on the control port. Every test starts from this.
   async base(arg) {
-    const repo = arg && !arg.startsWith('http') ? arg : !arg ? env.APP_REPO : undefined;
-    useRepo(repo);
-    const run = save({ id: 'base', base: true, repo: repo ?? null, workflow: 'onboarding', change: '', status: 'walking flows', log: [] });
-    if (arg?.startsWith('http')) { run.flows = { control: await walk(run, 'control', arg) }; }
-    else await ship(run, 'control', controlDir());
-    run.status = 'base';
-    log(run, 'base', { repo: run.repo, screens: run.flows.control.nodes.length });
-    console.log(`base: ${run.flows.control.nodes.length} screens`);
+    const repo = arg || env.APP_REPO || undefined;
+    await useRepo(repo); // fetches main
+    const app = APP_DIR;
+    const prev = existsSync(join(RUNS, 'base.json')) ? load('base') : null, kept = prev && (prev.repo ?? null) === (repo ?? null) ? prev : null; // same app: reuse its walk if main hasn't moved
+    save({ id: 'base', base: true, repo: repo ?? null, workflow: 'onboarding', change: '', status: 'walking flows', log: [],
+      ...(kept?.shas && { shas: kept.shas, deployments: kept.deployments, flows: kept.flows }) });
+    await ship('base', 'control', revOf('origin/main'), app);
+    const run = update('base', (r) => { r.status = 'base'; r.log.push({ at: new Date().toISOString(), step: 'base', repo: r.repo, sha: r.shas.control, screens: r.flows.control.nodes.length }); });
+    console.log(`base: ${run.flows.control.nodes.length} screens at ${run.shas.control.slice(0, 7)}`);
   },
 
   // Developer describes the change in plain text; Droid builds it and we return a preview.
   async request(workflow, ...words) { return start({ workflow, change: words.join(' '), repo: env.APP_REPO }); },
 
-  // Droid builds (or revises, given feedback) the variant on its branch, then build/walk/deploy/validate run together.
+  // Droid builds (or revises, given feedback) the variant on its branch. The commit is then exported once; the
+  // After phone runs that export live, and the walk and Droid's review of the same commit finish in the background.
   async iterate(id, ...feedback) {
-    const run = load(id), note = feedback.join(' ');
-    useRepo(run.repo);
-    const exists = sh('git', ['branch', '--list', run.branch]);
-    sh('git', ['checkout', '-q', ...(exists ? [run.branch] : ['-b', run.branch, 'origin/main'])]);
-    run.status = 'building'; log(run, 'build', { feedback: note || null });
+    const note = feedback.join(' ');
+    let run = load(id);
+    if (run.base) throw new Error('pick a test, not the base app');
+    await useRepo(run.repo); // fetches main
+    const app = APP_DIR, at = () => new Date().toISOString();
+    sh('git', ['reset', '-q', '--hard']); sh('git', ['clean', '-qfd', '-e', 'node_modules']); // nothing left over from an interrupted round
+    sh('git', ['checkout', '-q', ...(revOf(`refs/heads/${run.branch}`) ? [run.branch] : ['-b', run.branch, 'origin/main'])]);
+    run = update(id, (r) => { r.status = 'building'; r.validation = null; r.log.push({ at: at(), step: 'build', feedback: note || null }); });
     const files = sh('git', ['ls-files', '--', `*${run.workflow}*`]).split('\n').filter(Boolean).slice(0, 20).join(', ');
-    const summary = droid(`${note
+    const summary = await droid(`${note
       ? `Revise the change on this branch ("${run.change}") based on developer feedback: ${note}`
       : `The developer asked for this change to the "${run.workflow}" workflow: ${run.change}\nImplement it.`}
 Start from these files: ${files || 'the app router screens'} (and components they import).
 Keep the diff minimal. Do not run lint, typecheck, tests, builds or installs; the factory builds and checks the app itself.
 If the app sends analytics events for this workflow, keep them firing for every step.`, 'medium');
-    // Lint/typecheck runs can install tools and rewrite the lockfile; drop that unless package.json really changed.
+    // A stray lockfile rewrite is dropped unless package.json really changed.
     if (!sh('git', ['status', '--porcelain', 'package.json'])) sh('git', ['checkout', '--', 'package-lock.json']);
     sh('git', ['add', '-A']);
-    sh('git', ['commit', '-q', '--allow-empty', '-m', `${run.name}: ${note || run.change}`]); // a no-op round still rebuilds
-    log(run, 'built', { summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) });
-    run.status = 'walking flows'; run.validation = null; save(run);
-    // The review runs alongside and doesn't hold up "Ready"; its checks land on the run when it finishes.
-    const review = validate(run);
-    await Promise.all([ship(run, 'test', buildDir('HEAD', 'test')), run.flows?.control ? null : ship(run, 'control', controlDir()),
-      shA('git', ['push', '-q', '-u', 'origin', run.branch])]);
-    run.status = 'in review'; run.validation = { pending: true, checks: [{ name: 'Expo web build', pass: true }] };
-    log(run, 'iterate', { feedback: note || null, screens: { control: run.flows.control?.nodes.length, test: run.flows.test?.nodes.length } });
-    console.log(`ready for review: ${run.flows.test.nodes.length} screens`);
-    review.then((v) => {
-      const latest = load(id); // another round may have started meanwhile
-      if (latest.log.at(-1)?.at !== run.log.at(-1)?.at) return;
-      v.checks.unshift({ name: 'Expo web build', pass: true });
-      latest.validation = v; if (!v.pass) latest.status = 'needs revision';
-      log(latest, 'validate', { pass: v.pass });
-    }, (e) => console.error('review failed:', e.message));
+    sh('git', ['commit', '-q', '--allow-empty', '-m', `${run.name}: ${note || run.change}`]); // a no-op round still gets a commit
+    const sha = revOf('HEAD');
+    run = update(id, (r) => { r.status = 'walking flows'; r.log.push({ at: at(), step: 'built', sha, summary: summary.split('\n').filter(Boolean).slice(-6).join('\n').slice(0, 800) }); });
+    const note2 = (step, data) => { try { update(id, (r) => { r.log.push({ at: at(), step, ...data }); }); } catch {} }; // the test may be deleted meanwhile
+    gitNet(['push', '-q', '-u', 'origin', run.branch], app, 90000)
+      .catch((e) => note2('push failed', { message: (e.stderr || e.message).trim().slice(-200) }));
+    const review = validate(run, sha, app); // background; reads only this commit
+    if (run.flows?.control?.sha !== run.shas?.control || !run.shas?.control) await ship(id, 'control', revOf('origin/main'), app);
+    await ship(id, 'test', sha, app, { background: true });
+    update(id, (r) => { r.status = 'in review'; r.validation = { pending: true, checks: [{ name: 'Expo web build', pass: true }] }; r.log.push({ at: at(), step: 'iterate', sha, feedback: note || null }); });
+    console.log(`ready for review: ${id} at ${sha.slice(0, 7)}`);
+    review.then((v) => { try { update(id, (r) => {
+      if (r.shas?.test !== sha) return; // a newer round replaced this commit
+      r.validation = v; if (!v.pass && r.status === 'in review') r.status = 'needs revision';
+      r.log.push({ at: at(), step: 'validate', pass: v.pass });
+    }); } catch {} });
   },
 
   // Designer is satisfied: publish both versions and start measuring. Usage stats exist only from here on.
@@ -465,33 +499,27 @@ If the app sends analytics events for this workflow, keep them firing for every 
     need(run.deployments?.control && run.deployments?.test, 'both versions (run iterate first)');
     run.status = 'published';
     log(run, 'publish', run.deployments);
-    const live = env.POSTHOG_PROJECT_API_KEY && env.POSTHOG_PERSONAL_API_KEY;
-    await cmds.simulate(id, ...(live ? [] : ['--local']), String(env.SIM_USERS || 2000));
-    await cmds.evaluate(id, ...(live ? [] : ['--local']));
+    const real = env.POSTHOG_PROJECT_API_KEY && env.POSTHOG_PERSONAL_API_KEY;
+    await cmds.simulate(id, ...(real ? [] : ['--local']), String(env.SIM_USERS || 2000));
+    await cmds.evaluate(id, ...(real ? [] : ['--local']));
   },
 
-  // Re-run Droid's review for a test (e.g. after a transient failure).
+  // Re-run Droid's review for a test's current commit.
   async review(id) {
     const run = load(id);
-    useRepo(run.repo);
-    sh('git', ['checkout', '-q', run.branch]);
-    const v = await validate(run);
-    v.checks.unshift({ name: 'Expo web build', pass: true });
-    run.validation = v; if (run.status === 'in review' || run.status === 'needs revision') run.status = v.pass ? 'in review' : 'needs revision';
-    log(run, 'validate', { pass: v.pass });
+    await useRepo(run.repo);
+    const sha = run.shas?.test ?? tipOf(run.branch);
+    const v = await validate(run, sha, APP_DIR);
+    update(id, (r) => { r.validation = v; if (r.status === 'in review' || r.status === 'needs revision') r.status = v.pass ? 'in review' : 'needs revision';
+      r.log.push({ at: new Date().toISOString(), step: 'validate', pass: v.pass }); });
     console.log(v.checks.map((c) => `${c.pass ? 'PASS' : 'FAIL'} ${c.name}`).join('\n'));
   },
 
-  // Refresh a test's screenshots from its own commit (the live test port only ever serves the active test).
-  // Builds the branch tip separately, walks it locally, and never changes the test's status.
+  // Rebuild a test's screenshots from its own branch tip. Never changes its status.
   async walk(id) {
-    const run = load(id);
-    useRepo(run.repo);
-    sh('git', ['fetch', '-q', 'origin', run.branch]);
-    const { site } = await buildWeb(buildDir(`origin/${run.branch}`, 'snap'), run, 'test'), local = await serve(site);
-    try { run.flows = { ...run.flows, test: await walk(run, 'test', local.url) }; } finally { local.close(); }
-    save(run);
-    console.log(`test: ${run.flows.test.nodes.length} screens, ${run.flows.test.edges.length} taps`);
+    await refresh(id);
+    const g = load(id).flows.test;
+    console.log(`test: ${g.nodes.length} screens, ${g.edges.length} taps at ${g.sha.slice(0, 7)}`);
   },
 
   // Synthetic engagement for both arms. --local writes runs/<id>.events.jsonl instead of sending to PostHog.
@@ -501,7 +529,7 @@ If the app sends analytics events for this workflow, keep them firing for every 
     const events = simulate(run, n, Date.now(), Date.now() & 0xffff);
     if (local) writeFileSync(join(RUNS, `${id}.events.jsonl`), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
     else await phCapture(events);
-    log(run, 'simulate', { usersPerArm: n, events: events.length, to: local ? 'local' : 'posthog', model: run.sim });
+    update(id, (r) => { r.log.push({ at: new Date().toISOString(), step: 'simulate', usersPerArm: n, events: events.length, to: local ? 'local' : 'posthog', model: run.sim }); });
     console.log(`${events.length} simulated events for ${2 * n} users → ${local ? 'local' : 'PostHog'}`);
   },
 
@@ -512,8 +540,7 @@ If the app sends analytics events for this workflow, keep them firing for every 
       ? readFileSync(join(RUNS, `${id}.events.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
       : await phRows(id);
     const m = metrics(rows), v = verdict(m);
-    run.result = { metrics: m, verdict: v };
-    log(run, 'evaluate', { rows: rows.length, decision: v.decision });
+    update(id, (r) => { r.result = { metrics: m, verdict: v }; r.log.push({ at: new Date().toISOString(), step: 'evaluate', rows: rows.length, decision: v.decision }); });
     const fmt = (x) => x == null ? '—' : x <= 1 ? (x * 100).toFixed(1) + '%' : x.toFixed(1);
     const keys = Object.keys(m.control ?? m.test ?? {}).filter((k) => !k.startsWith('_') && k !== 'funnel');
     console.log('metric'.padEnd(22) + 'control'.padStart(10) + 'test'.padStart(10));
@@ -522,60 +549,93 @@ If the app sends analytics events for this workflow, keep them firing for every 
     console.log(`\n${v.decision}` + (v.primary ? ` — ${v.primary.metric} lift ${(v.primary.lift * 100).toFixed(1)}%, p=${v.primary.pValue.toFixed(4)}` : ''));
   },
 
-  // The worker is also the backend: the Vercel API routes forward /runs and /request here (port 3002).
+  // The worker is also the backend: the Vercel API routes forward /runs and /request here, and it serves the
+  // two public app ports. On start it repairs anything a restart interrupted.
   async watch() {
-    const queue = [];
+    const queue = [], TOKEN = env.WORKER_TOKEN;
     const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+    const KINDS = ['request', 'iterate', 'approve', 'base', 'activate', 'delete'];
+    const problem = (b) => { // the Vercel route checks too, but this port is public
+      const type = b?.type ?? 'request';
+      if (!b || typeof b !== 'object' || !KINDS.includes(type)) return 'bad type';
+      if (b.repo != null && !/^[\w.-]+\/[\w.-]+$/.test(b.repo)) return 'repo should be owner/name';
+      if (['iterate', 'approve', 'activate', 'delete'].includes(type) && !(typeof b.id === 'string' && /^[a-z0-9-]{3,60}$/.test(b.id) && b.id !== 'base' && existsSync(join(RUNS, `${b.id}.json`)))) return 'unknown test';
+      if (['request', 'iterate'].includes(type) && !(typeof b.change === 'string' && b.change.trim().length >= 5)) return 'describe the change';
+      if (type === 'base' && !b.repo) return 'pick a repo';
+      return null;
+    };
     createServer(async (req, res) => {
-      const { pathname } = new URL(req.url, 'http://x');
-      if (req.method === 'GET' && pathname === '/runs') {
-        const runs = readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => load(f.slice(0, -5)));
-        return json(res, 200, { runs: runs.sort((a, b) => (b.log[0]?.at ?? '').localeCompare(a.log[0]?.at ?? '')), pending: queue.length });
-      }
-      if (req.method === 'POST' && pathname === '/request') {
-        let body = ''; for await (const c of req) body += c;
-        queue.push(JSON.parse(body)); return json(res, 200, { queued: true, pending: queue.length });
-      }
-      if (req.method === 'GET' && pathname.startsWith('/shots/')) {
-        const f = join(RUNS, '.shots', pathname.slice(7));
-        if (!f.startsWith(join(RUNS, '.shots')) || !existsSync(f)) return json(res, 404, { error: 'not found' });
-        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }); return res.end(readFileSync(f));
-      }
-      json(res, 404, { error: 'not found' });
+      try {
+        const { pathname } = new URL(req.url, 'http://x');
+        if (req.method === 'GET' && pathname.startsWith('/shots/')) { // pictures are public and never change once written
+          const f = join(SHOTS, decodeURIComponent(pathname.slice(7)));
+          if (!f.startsWith(SHOTS + '/') || !f.endsWith('.png') || !existsSync(f)) return json(res, 404, { error: 'not found' });
+          res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=31536000, immutable' }); return res.end(readFileSync(f));
+        }
+        if (TOKEN && req.headers['x-worker-token'] !== TOKEN) return json(res, 401, { error: 'unauthorized' });
+        if (req.method === 'GET' && pathname === '/runs')
+          return json(res, 200, { runs: allRuns().sort((a, b) => (b.log[0]?.at ?? '').localeCompare(a.log[0]?.at ?? '')), pending: queue.length, working: current?.id ?? null, live: liveState() });
+        if (req.method === 'POST' && pathname === '/request') {
+          let body = '';
+          for await (const c of req) { body += c; if (body.length > 20000) return json(res, 413, { error: 'too large' }); }
+          let b; try { b = JSON.parse(body); } catch { return json(res, 400, { error: 'not JSON' }); }
+          const bad = problem(b);
+          if (bad) return json(res, 400, { error: bad });
+          if (b.type === 'activate') return json(res, 200, { live: activate(b.id), state: liveState() }); // instant, no queue
+          queue.push({ type: b.type ?? 'request', id: b.id, repo: b.repo, workflow: typeof b.workflow === 'string' ? b.workflow.slice(0, 40) : undefined, change: b.change?.trim().slice(0, 1000) });
+          return json(res, 200, { queued: true, pending: queue.length });
+        }
+        json(res, 404, { error: 'not found' });
+      } catch (e) { try { json(res, 500, { error: e.message }); } catch {} }
     }).listen(Number(env.WORKER_PORT || 3002), '0.0.0.0');
-    // Serve what was live before a restart: the base app and the test with the latest activity (only one test is live).
-    const all = readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => load(f.slice(0, -5)));
-    const live = all.filter((r) => !r.base && r.flows?.test).sort((a, b) => (b.log.at(-1)?.at ?? '').localeCompare(a.log.at(-1)?.at ?? ''))[0];
-    const site = (out) => join(out, '.vercel', 'output', 'static');
-    const b0 = all.find((r) => r.base);
-    if (b0?.builds?.control && existsSync(site(b0.builds.control))) host('control', site(b0.builds.control));
-    if (live && env.SANDBOX_URL_TEST) { useRepo(live.repo); const wt = join(RUNS, `.wt-${basename(APP_DIR)}-test`); if (existsSync(wt)) devServer(wt, live).catch((e) => console.error(e.message)); }
-    else if (live?.builds?.test && existsSync(site(live.builds.test))) host('test', site(live.builds.test));
-    console.log('worker listening; waiting for requests…');
+    serving = true;
+    await serveRoot(() => live.control?.dir, PORTS.control);
+    await serveRoot(() => live.test?.dir, PORTS.test);
+
+    // ---- recover: make the files and the ports agree with the runs on disk ----
+    for (const d of readdirSync(RUNS)) if (/^\.(web|flows)-|^\.wt-.*-(control|test|snap)$/.test(d)) rmSync(join(RUNS, d), { recursive: true, force: true }); // earlier layouts
+    const runs = allRuns(), base = runs.find((r) => r.base), done = (r, v) => r.shas?.[v] && existsSync(join(buildPath(appDir(r.repo), r.shas[v], v), '.done'));
+    if (base && done(base, 'control') && base.flows?.control?.sha === base.shas.control) host('control', buildPath(appDir(base.repo), base.shas.control, 'control'), base.shas.control);
+    else if (base?.repo) queue.push({ type: 'base', repo: base.repo }); // older record, or its build is gone
+    for (const r of runs.filter((r) => !r.base).sort((a, b) => (a.log[0]?.at ?? '').localeCompare(b.log[0]?.at ?? ''))) {
+      const lastBuild = r.log.findLastIndex((l) => l.step === 'build'), lastBuilt = r.log.findLastIndex((l) => l.step === 'built');
+      if (WORKING.includes(r.status) && lastBuilt < lastBuild) // Droid hadn't committed: nothing to finish
+        update(r.id, (x) => { x.status = 'failed'; x.log.push({ at: new Date().toISOString(), step: 'error', message: 'Interrupted by a worker restart. Send it again.' }); });
+      else if (WORKING.includes(r.status)) queue.push({ type: 'finish', id: r.id });
+      else if (!done(r, 'test') || r.flows?.test?.sha !== r.shas?.test || !r.shas?.control) queue.push({ type: 'refresh', id: r.id });
+      if (r.validation?.pending) queue.push({ type: 'review', id: r.id });
+    }
+    let was = null; try { was = JSON.parse(readFileSync(join(RUNS, '.live.json'), 'utf8')).test; } catch {}
+    queue.push({ type: 'relive', id: was }); // runs after the repairs above
+
+    const jobs = {
+      request: (r) => start(r), iterate: (r) => cmds.iterate(r.id, r.change), approve: (r) => cmds.approve(r.id), base: (r) => cmds.base(r.repo),
+      refresh: (r) => refresh(r.id), finish: async (r) => { await refresh(r.id, true); await cmds.review(r.id); }, review: (r) => cmds.review(r.id), activate: (r) => activate(r.id), delete: (r) => remove(r.id),
+      // The test that was live before the restart, else the most recently active one that has a build.
+      relive: (r) => { [r.id, ...allRuns().filter((x) => !x.base).sort((a, b) => (b.log.at(-1)?.at ?? '').localeCompare(a.log.at(-1)?.at ?? '')).map((x) => x.id)]
+        .some((id) => id && existsSync(join(RUNS, `${id}.json`)) && activate(id)); },
+    };
+    console.log(`worker listening; ${queue.length} recovery job(s)`);
     for (;;) {
       const r = queue.shift();
       if (!r) { await new Promise((ok) => setTimeout(ok, 300)); continue; }
-      console.log(`\n→ ${r.type ?? 'request'} ${r.id ?? r.repo ?? ''}: ${r.change ?? ''}`);
-      try {
-        if (r.type === 'iterate') await cmds.iterate(r.id, r.change);
-        else if (r.type === 'approve') await cmds.approve(r.id);
-        else if (r.type === 'base') await cmds.base(r.repo);
-        else await start({ workflow: r.workflow, change: r.change, repo: r.repo });
-      } catch (e) {
-        Sentry.captureException(e, { tags: { request: r.type ?? 'request' } });
+      console.log(`\n→ ${r.type} ${r.id ?? r.repo ?? ''}: ${r.change ?? ''}`);
+      current = { type: r.type, id: r.type === 'relive' ? null : r.id ?? (r.type === 'base' ? 'base' : null) };
+      try { await jobs[r.type](r); }
+      catch (e) {
+        Sentry.captureException(e, { tags: { request: r.type } });
         console.error('failed:', e.message);
-        const id = r.id ?? readdirSync(RUNS).filter((f) => f.endsWith('.json') && f !== 'index.json' && f !== 'base.json').map((f) => load(f.slice(0, -5)))
-          .sort((x, y) => x.log[0].at.localeCompare(y.log[0].at)).at(-1)?.id ?? (r.type === 'base' ? 'base' : null);
-        if (id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+        const id = current.id;
+        if (id && r.type !== 'delete' && existsSync(join(RUNS, `${id}.json`))) try {
+          update(id, (x) => { if (['request', 'iterate', 'finish', 'base'].includes(r.type)) x.status = 'failed'; x.log.push({ at: new Date().toISOString(), step: 'error', message: (e.stderr || e.message).trim().slice(-500) }); });
+        } catch {}
       }
+      current = null;
     }
   },
 
   async status() {
-    for (const f of readdirSync(RUNS).filter((f) => f.endsWith('.json')).sort()) {
-      const r = JSON.parse(readFileSync(join(RUNS, f), 'utf8'));
-      console.log(`${r.id.padEnd(36)} ${r.status.padEnd(10)} ${r.result?.verdict.decision ?? ''}`);
-    }
+    for (const r of allRuns()) console.log(`${r.id.padEnd(36)} ${r.status.padEnd(14)} ${(r.shas?.test ?? '').slice(0, 7)} ${r.result?.verdict.decision ?? ''}`);
   },
 
   async selftest() {
@@ -606,9 +666,8 @@ if (!cmds[cmd]) { console.log(`usage: factory.mjs <${Object.keys(cmds).join('|')
 try { await cmds[cmd](...args); }
 catch (e) { // record failures on the run so the dashboard shows them
   const id = args[0];
-  if (!['walk', 'review'].includes(cmd) && id && existsSync(join(RUNS, `${id}.json`))) { const run = load(id); run.status = 'failed'; log(run, 'error', { message: e.message.slice(0, 500) }); }
+  if (['request', 'iterate', 'base'].includes(cmd) && id && existsSync(join(RUNS, `${id}.json`))) update(id, (r) => { r.status = 'failed'; r.log.push({ at: new Date().toISOString(), step: 'error', message: e.message.slice(0, 500) }); });
   Sentry.captureException(e, { tags: { cmd } });
   console.error(e.message); process.exitCode = 1;
 }
-await Promise.all(uploads);
 await Sentry.flush(2000);

@@ -9,32 +9,35 @@ import { join } from 'node:path';
 const CHROME = process.env.CHROME_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
 const CLICKABLE = 'button, a[href], [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"]';
 
-// Visible, labelled tap targets in DOM order.
-async function targets(page) {
-  return page.$$eval(CLICKABLE, (els) => els.map((el) => {
-    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-    const label = (el.getAttribute('aria-label') || el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-    const onScreen = r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.bottom > 0 && r.top < innerHeight; // RN-web keeps old screens mounted off-screen
-    return onScreen && s.visibility !== 'hidden' && !el.closest('[aria-hidden="true"]') && !el.disabled && label ? label : null;
-  }).filter(Boolean));
-}
+// In-page helpers, installed on every page load. "On screen" matters because RN-web keeps earlier stack
+// screens mounted (off to the side or aria-hidden); those must never be tapped, titled or counted.
+const HELPERS = () => {
+  const norm = (s) => (s || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  const onScreen = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.bottom > 0 && r.top < innerHeight
+      && getComputedStyle(el).visibility !== 'hidden' && !el.closest('[aria-hidden="true"]');
+  };
+  const label = (el) => norm(el.getAttribute('aria-label') || el.innerText);
+  const leafText = () => [...document.querySelectorAll('body *')].filter((el) => !el.childElementCount && el.innerText?.trim() && onScreen(el));
+  window.__rf = {
+    targets: (sel) => [...document.querySelectorAll(sel)].filter((el) => onScreen(el) && !el.disabled && label(el)),
+    label,
+    text: () => leafText().map((el) => el.innerText.trim()),
+    heading: () => norm([...document.querySelectorAll('h1, h2, [role="heading"]')].find(onScreen)?.innerText
+      || leafText().sort((a, b) => parseFloat(getComputedStyle(b).fontSize) - parseFloat(getComputedStyle(a).fontSize))[0]?.innerText), // else the biggest text
+  };
+};
 
-// A screen is its route plus its visible text, so in-place state changes count as new screens.
+// Visible, labelled tap targets in DOM order.
+const targets = (page) => page.evaluate((sel) => window.__rf.targets(sel).map(window.__rf.label), CLICKABLE);
+
+// A screen is its route plus the set of things you can tap on it. Digits are ignored, so a counter going up is
+// the same screen, while a modal or a wizard step at the same URL is a new one.
 async function screenKey(page) {
-  const { text, heading } = await page.evaluate(() => ({
-    text: document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 300),
-    heading: (document.querySelector('h1, h2, [role="heading"]')?.innerText || [...document.querySelectorAll('body *')] // else the biggest text
-      .filter((el) => { // leaf text that's actually on screen (RN-web stacks keep old screens mounted)
-        if (el.childElementCount || !el.innerText?.trim() || el.closest('[aria-hidden="true"]')) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.top < innerHeight && r.bottom > 0 && getComputedStyle(el).visibility !== 'hidden';
-      })
-      .sort((a, b) => parseFloat(getComputedStyle(b).fontSize) - parseFloat(getComputedStyle(a).fontSize))[0]?.innerText || '').trim(),
-  }));
-  const u = new URL(page.url());
-  // Expo Router gives every screen its own URL, so the URL is the screen. In-place state (counters, toggles)
-  // stays on the same screen, which keeps the walk short.
-  return { key: `${u.pathname}${u.hash}`, title: (heading || text.split(' ').slice(0, 5).join(' ') || u.pathname).slice(0, 40) };
+  const { labels, heading } = await page.evaluate((sel) => ({ labels: window.__rf.targets(sel).map(window.__rf.label), heading: window.__rf.heading() }), CLICKABLE);
+  const u = new URL(page.url()), route = `${u.pathname}${u.search}${u.hash}`;
+  return { key: `${route}|${[...new Set(labels.map((l) => l.replace(/\d+/g, '#')))].sort().join('|')}`, route, title: heading || u.pathname };
 }
 
 async function fillInputs(page) {
@@ -54,86 +57,118 @@ async function settle(page) {
   await page.waitForTimeout(250);
 }
 
-// What the user can see: URL plus on-screen text (old stack screens stay mounted but off-screen).
-const visibleState = (page) => page.evaluate(() => location.href + '|' + [...document.querySelectorAll('body *')]
-  .filter((el) => { if (el.childElementCount || !el.innerText?.trim()) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.bottom > 0 && r.top < innerHeight; })
-  .map((el) => el.innerText.trim()).join('|'));
+// What the user can see right now: URL plus on-screen text.
+const visibleState = (page) => page.evaluate(() => `${location.href}|${window.__rf.text().join('|')}`);
 
-// Tap, then wait for the screen to actually change (or ~1.5s for taps that don't), then let the slide-in finish.
+// Tap the on-screen target with exactly this label, then wait for the screen to change (or ~1.5s for taps that
+// change nothing), then let the slide-in finish.
 async function tap(page, label) {
   await fillInputs(page);
+  const el = (await page.evaluateHandle(({ sel, label }) => window.__rf.targets(sel).find((e) => window.__rf.label(e) === label) ?? null, { sel: CLICKABLE, label })).asElement();
+  if (!el) throw new Error(`no on-screen target "${label}"`);
   const before = await visibleState(page);
-  const loc = page.locator(CLICKABLE).filter({ hasText: label }).or(page.locator(`[aria-label="${label.replace(/"/g, '\\"')}"]`)).first();
-  await loc.click({ timeout: 2000 });
+  await el.click({ timeout: 2000 });
   for (const end = Date.now() + 1500; Date.now() < end; await page.waitForTimeout(80)) if ((await visibleState(page)) !== before) break;
   await page.waitForTimeout(350);
 }
 
-// Run fn over items with at most n in flight.
-async function pool(items, n, fn) {
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
+// The picture of a screen: fonts and images loaded, then two identical frames in a row. Screens that never stop
+// moving (a GIF, a spinner) are taken as they are after ~2s.
+async function capture(page) {
+  await page.evaluate(() => Promise.race([
+    Promise.all([document.fonts?.ready, ...[...document.images].filter((i) => !i.complete).map((i) => new Promise((ok) => {
+      i.addEventListener('load', ok, { once: true }); i.addEventListener('error', ok, { once: true }); }))]),
+    new Promise((ok) => setTimeout(ok, 3000)),
+  ])).catch(() => {});
+  let prev = await page.screenshot();
+  for (const end = Date.now() + 2000; Date.now() < end;) {
+    await page.waitForTimeout(150);
+    const next = await page.screenshot();
+    if (next.equals(prev)) return next;
+    prev = next;
+  }
+  return prev;
 }
 
 // Depth-first in one phone: tap forward, come back with the browser's Back (client-side in Expo Router, no reload),
-// and only reload + replay when Back doesn't land where expected.
-export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTaps = 8 } = {}) {
+// and only reload + replay when Back doesn't land where expected. Stops at budgetMs with what it has (partial: true).
+export async function crawl(url, outDir, { maxScreens = 20, maxDepth = 8, maxTaps = 8, budgetMs = 60000 } = {}) {
   mkdirSync(outDir, { recursive: true });
+  const deadline = Date.now() + budgetMs, over = () => Date.now() > deadline;
   const browser = await chromium.launch({ executablePath: CHROME, headless: true });
-  const opts = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
-  const page = await (await browser.newContext(opts)).newPage();
-  const routeOf = (p) => { const u = new URL(p.url()); return `${u.pathname}${u.search}${u.hash}`; };
-  const nodes = [], edges = [], byKey = new Map();
-  const record = async (path, depth) => {
-    const { key, title } = await screenKey(page);
-    if (byKey.has(key)) return { node: byKey.get(key), fresh: false };
-    const node = { id: nodes.length, title, path, depth, route: routeOf(page), shot: `${nodes.length}.png` };
-    await page.screenshot({ path: join(outDir, node.shot) });
-    nodes.push(node); byKey.set(key, node);
-    return { node, fresh: true };
+  const hardStop = setTimeout(() => browser.close().catch(() => {}), budgetMs + 20000); // a hung page can't hold the walk forever
+  const phone = async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    ctx.setDefaultTimeout(8000); ctx.setDefaultNavigationTimeout(12000);
+    await ctx.addInitScript(HELPERS);
+    return ctx.newPage();
   };
-  const at = async (node) => (await screenKey(page)).key === [...byKey].find(([, n]) => n === node)[0];
-  // Return to a screen: Back if the app handles it, else its own URL, else reload and replay the taps that led there.
-  const backTo = async (node) => {
-    await page.goBack({ waitUntil: 'commit', timeout: 1000 }).catch(() => {});
-    for (const end = Date.now() + 500; Date.now() < end; await page.waitForTimeout(80)) if (await at(node)) return page.waitForTimeout(250);
-    if (node.route) { await page.goto(new URL(node.route, url).href); await settle(page); if (await at(node)) return; }
-    await page.goto(url); await settle(page);
-    for (const label of node.path) await tap(page, label);
-  };
-  const explore = async (from) => {
-    if (from.depth >= maxDepth) return;
-    for (const label of [...new Set(await targets(page))].slice(0, maxTaps)) {
-      if (nodes.length >= maxScreens) return;
-      try { await tap(page, label); } catch { continue; } // not tappable here
-      const { node, fresh } = await record([...from.path, label], from.depth + 1);
-      if (node.id === from.id) continue; // tap changed nothing visible (e.g. a counter): still on this screen
-      edges.push({ from: from.id, to: node.id, label, back: !fresh && node.depth <= from.depth });
-      if (fresh) await explore(node);
-      try { await backTo(from); } catch { return; } // can't get back here; stop exploring this screen
-    }
-  };
+  const nodes = [], edges = [], byKey = new Map(), keyOf = new Map();
+  let partial = false;
   try {
+    const page = await phone();
+    const record = async (path, depth) => {
+      const { key, route, title } = await screenKey(page);
+      if (byKey.has(key)) return { node: byKey.get(key), fresh: false };
+      const node = { id: nodes.length, title, path, depth, route, shot: `${nodes.length}.png` };
+      writeFileSync(join(outDir, node.shot), await capture(page));
+      nodes.push(node); byKey.set(key, node); keyOf.set(node, key);
+      return { node, fresh: true };
+    };
+    const at = async (node) => (await screenKey(page)).key === keyOf.get(node);
+    // Return to a screen: Back if the app handles it, else its own URL, else reload and replay the taps that led there.
+    const backTo = async (node) => {
+      await page.goBack({ waitUntil: 'commit', timeout: 1000 }).catch(() => {});
+      for (const end = Date.now() + 500; Date.now() < end; await page.waitForTimeout(80)) if (await at(node)) return page.waitForTimeout(250);
+      await page.goto(new URL(node.route, url).href); await settle(page);
+      if (await at(node)) return;
+      await page.goto(url); await settle(page);
+      for (const label of node.path) await tap(page, label);
+      if (!(await at(node))) throw new Error(`can't get back to "${node.title}"`);
+    };
+    const explore = async (from) => {
+      if (from.depth >= maxDepth) return;
+      for (const label of [...new Set(await targets(page))].slice(0, maxTaps)) {
+        if (nodes.length >= maxScreens) return;
+        if (over()) { partial = true; return; }
+        try { await tap(page, label); } catch { continue; } // not tappable here
+        const { node, fresh } = await record([...from.path, label], from.depth + 1);
+        if (node.id === from.id) continue; // tap changed nothing that matters (e.g. a counter): still on this screen
+        edges.push({ from: from.id, to: node.id, label, back: !fresh && node.depth <= from.depth });
+        if (fresh) await explore(node);
+        try { await backTo(from); } catch { return; } // can't get back here; stop exploring this screen
+      }
+    };
     await page.goto(url); await settle(page);
     await explore((await record([], 0)).node);
-    // Which screens open from their URL in a fresh phone (no saved app state)? Those run live on the dashboard;
+    // Which screens open from their URL in a fresh phone (no saved app state)? Those can run live on the dashboard;
     // the rest (e.g. home, which needs onboarding done) show their screenshot.
-    const fresh = await (await browser.newContext(opts)).newPage();
-    await pool(nodes, 1, async (n) => { await fresh.goto(new URL(n.route, url).href).catch(() => {}); await settle(fresh); n.direct = routeOf(fresh) === n.route;
-      await fresh.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch {} }); });
-  } finally { await browser.close(); }
-  for (const n of nodes) n.deadEnd = !edges.some((e) => e.from === n.id);
-  return { url, nodes, edges };
+    for (const n of nodes) {
+      if (over()) { partial = true; break; }
+      const fresh = await phone();
+      try { await fresh.goto(new URL(n.route, url).href); await settle(fresh); n.direct = (await screenKey(fresh)).key === keyOf.get(n); }
+      catch { n.direct = false; }
+      finally { await fresh.context().close().catch(() => {}); }
+    }
+  } catch (e) {
+    if (!nodes.length) throw e; // nothing usable
+    partial = true;
+  } finally { clearTimeout(hardStop); await browser.close().catch(() => {}); }
+  for (const n of nodes) { n.direct ??= false; n.deadEnd = !edges.some((e) => e.from === n.id); }
+  return { nodes, edges, ...(partial && { partial: true }) };
 }
 
 // node crawl.mjs <url> <outDir>   |   node crawl.mjs test
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [a, b] = process.argv.slice(2);
   if (a === 'test') {
+    const t = Date.now();
     const g = await crawl(new URL('./test/onboarding.html', import.meta.url).href, new URL('./test/out/', import.meta.url).pathname);
-    const titles = g.nodes.map((n) => n.title);
-    const ok = g.nodes.length >= 6 && g.edges.some((e) => e.back) && titles.includes('Home');
-    console.log(titles, `${g.edges.length} edges, ${g.edges.filter((e) => e.back).length} loops`);
+    const titles = g.nodes.map((n) => n.title), edge = (from, label) => g.edges.find((e) => g.nodes[e.from].title === from && e.label === label);
+    const ok = g.nodes.length === 6 && !g.partial && titles.includes('Home') && g.edges.filter((e) => e.back).length === 2
+      && g.nodes[edge('Create account', 'Continue')?.to]?.title === 'Pick interests'   // exact label, on the visible screen
+      && g.nodes.every((n) => existsSync(new URL(`./test/out/${n.shot}`, import.meta.url)));
+    console.log(titles, `${g.edges.length} edges, ${g.edges.filter((e) => e.back).length} loops, ${Date.now() - t}ms`);
     if (!ok) { console.error('FAIL', JSON.stringify(g, null, 2)); process.exit(1); }
     console.log('ok');
   } else console.log(JSON.stringify(await crawl(a, b), null, 2));

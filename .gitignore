@@ -10,3 +10,7 @@ runs/.flows-*
 apps/
 runs/.web-*
 runs/*.json
+runs/.builds/
+runs/.shots/
+runs/.live.json
+runs/*.tmp
